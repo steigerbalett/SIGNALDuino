@@ -863,14 +863,37 @@ static void handleRestoreDone() {
 }
 
 // ------------------------------- authentication -------------------------------
-// first request handler: if a password is set, every request needs basic auth (not in the WiFi setup portal),
+// first request handler: if a password is set, every request needs basic auth,
 // afterwards the request is passed to the next matching handler (WiFiManager, configuration, OTA).
+// In the WiFi setup portal (open access point, also after failed connects, e.g. router not reachable after a
+// power cut) only the WiFi setup stays open: firmware update, backup / restore and the configuration still need
+// the password, so nobody within radio range can flash or read the configuration.
+// Requests from a foreign web page (Origin header of another host) are refused: basic auth does not protect
+// against that (CSRF), the browser sends the stored login along.
 // Signatures for Arduino core 2.x (String) and 3.x (const String &).
 
-static bool webAuthOk() {
-  const String pw = settingStr(EE_SET_PASS, EE_SET_PASSLEN);
-  if (!pw.length() || wifiManager.getConfigPortalActive()) return true;
-  return WS->authenticate(settingStr(EE_SET_USER, EE_SET_USERLEN).c_str(), pw.c_str());
+static bool webPortalOpenUri(const String &uri) {
+  return !(uri == "/u" || uri == "/update" || uri == "/bk" || uri == "/rs" || uri == "/sd" || uri == "/erase");
+}
+
+static bool webPasswordSet() {
+  return settingStr(EE_SET_PASS, EE_SET_PASSLEN).length() > 0;
+}
+
+static bool webAuthNeeded(const String &uri) {
+  return webPasswordSet() && (!wifiManager.getConfigPortalActive() || !webPortalOpenUri(uri));
+}
+
+static bool webForeignOrigin() {
+  if (!WS->hasHeader("Origin")) return false;
+  const String o = WS->header("Origin");
+  return o.length() && !o.equalsIgnoreCase(String(F("http://")) + WS->hostHeader());
+}
+
+static bool webAuthOk(const String &uri) {
+  if (webForeignOrigin()) return false;
+  if (!webAuthNeeded(uri)) return true;
+  return WS->authenticate(settingStr(EE_SET_USER, EE_SET_USERLEN).c_str(), settingStr(EE_SET_PASS, EE_SET_PASSLEN).c_str());
 }
 
 class WebAuthHandler : public RequestHandler {
@@ -883,7 +906,11 @@ class WebAuthHandler : public RequestHandler {
     return nullptr;
   }
   bool doHandle(WebServer &server, HTTPMethod m, const String &uri) {
-    if (!webAuthOk()) {
+    if (webForeignOrigin()) {
+      server.send(403, "text/plain", "Forbidden");
+      return true;
+    }
+    if (!webAuthOk(uri)) {
       server.requestAuthentication(BASIC_AUTH, "SIGNAL-ESP");
       return true;
     }
@@ -892,18 +919,18 @@ class WebAuthHandler : public RequestHandler {
     return false;                                 // not found
   }
   void doUpload(WebServer &server, const String &uri, HTTPUpload &upload) {
-    if (!webAuthOk()) return;
+    if (!webAuthOk(uri)) return;
     RequestHandler *h = find(HTTP_POST, uri);
     if (h) h->upload(server, uri, upload);
   }
-  bool needed() {
-    return settingStr(EE_SET_PASS, EE_SET_PASSLEN).length() && !wifiManager.getConfigPortalActive();
+  bool needed(const String &uri) {
+    return webAuthNeeded(uri) || webForeignOrigin();
   }
 public:
-  bool canHandle(HTTPMethod m, String uri) { (void)m; (void)uri; return needed(); }
-  bool canHandle(HTTPMethod m, const String &uri) { (void)m; (void)uri; return needed(); }
-  bool canUpload(String uri) { (void)uri; return needed(); }
-  bool canUpload(const String &uri) { (void)uri; return needed(); }
+  bool canHandle(HTTPMethod m, String uri) { (void)m; return needed(uri); }
+  bool canHandle(HTTPMethod m, const String &uri) { (void)m; return needed(uri); }
+  bool canUpload(String uri) { return needed(uri); }
+  bool canUpload(const String &uri) { return needed(uri); }
   bool handle(WebServer &server, HTTPMethod m, String uri) { return doHandle(server, m, uri); }
   bool handle(WebServer &server, HTTPMethod m, const String &uri) { return doHandle(server, m, uri); }
   void upload(WebServer &server, String uri, HTTPUpload &upload) { doUpload(server, uri, upload); }
@@ -911,6 +938,8 @@ public:
 };
 
 void webOtaBind() {
+  static const char *headerKeys[] = { "Origin" };
+  WS->collectHeaders(headerKeys, 1);            // for webForeignOrigin
   WS->addHandler(new WebAuthHandler());         // must be the first handler
   WS->on("/u", HTTP_POST, handleOtaDone, handleOtaUpload);
   WS->on("/bk", HTTP_GET, handleBackup);
