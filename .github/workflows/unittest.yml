@@ -100,7 +100,7 @@ jobs:
 
       - name: Create Job Summary
         run: |
-          echo "### Size report for commit: ${{ github.sha }}" >> $GITHUB_STEP_SUMMARY
+          echo "### Size report for commit: ${GITHUB_SHA}" >> $GITHUB_STEP_SUMMARY
           echo "| ENV | Flash | Ram |" >> $GITHUB_STEP_SUMMARY
           echo "|-------|-------|-----|" >> $GITHUB_STEP_SUMMARY
           echo "| ${{ matrix.envName }} | ${{ steps.compile_sketch.outputs.SKETCHSIZE }} | ${{ steps.compile_sketch.outputs.GLOBALRAMUSAGE }} |" >> $GITHUB_STEP_SUMMARY

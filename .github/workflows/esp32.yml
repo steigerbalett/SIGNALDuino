@@ -92,7 +92,7 @@ jobs:
 
       - name: Job summary
         run: |
-          echo "### ${{ matrix.envName }} (${{ github.sha }})" >> $GITHUB_STEP_SUMMARY
+          echo "### ${{ matrix.envName }} (${GITHUB_SHA})" >> $GITHUB_STEP_SUMMARY
           echo "| Flash | RAM |" >> $GITHUB_STEP_SUMMARY
           echo "|-------|-----|" >> $GITHUB_STEP_SUMMARY
           echo "| ${{ steps.compile.outputs.FLASH }} | ${{ steps.compile.outputs.RAM }} |" >> $GITHUB_STEP_SUMMARY
@@ -129,19 +129,19 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           ls -l dist
-          SLUG=$(echo "${{ github.ref_name }}" | sed 's/[^a-zA-Z0-9._-]/-/g')
-          SHA=$(echo "${{ github.sha }}" | cut -c1-7)
+          SLUG=$(echo "${GITHUB_REF_NAME}" | sed 's/[^a-zA-Z0-9._-]/-/g')
+          SHA=$(echo "${GITHUB_SHA}" | cut -c1-7)
           PREFIX="esp32-$SLUG-"
           TAG="$PREFIX$SHA"
           # replace older drafts of this branch, published releases are kept
           gh release list --limit 100 --json tagName,isDraft --jq ".[] | select(.isDraft and .tagName[0:${#PREFIX}] == \"$PREFIX\" and (.tagName[${#PREFIX}:] | test(\"^[0-9a-f]{7}$\"))) | .tagName" |
             while read -r OLD; do gh release delete "$OLD" --yes; done
           {
-            echo "ESP32 firmware, branch \`${{ github.ref_name }}\`, commit ${{ github.sha }}"
+            echo "ESP32 firmware, branch \`${GITHUB_REF_NAME}\`, commit ${GITHUB_SHA}"
             echo ""
             echo "- \`*_factory.bin\` (ESP32): flash via USB at address 0x0 (new partition table with 1.9 MB app, erases the configuration: make a backup first)"
             echo "- other \`.bin\`: OTA update via web configuration (/update), ESP8266 also USB flash at 0x0"
             echo "- \`esp32*\`: Arduino core 3.x, \`esp32cc1101_core2\`: Arduino core 2.0.14"
           } > notes.md
-          gh release create "$TAG" dist/*.bin --draft --target "${{ github.sha }}" \
-            --title "SIGNALDuino ESP32 ${{ github.ref_name }} $SHA" --notes-file notes.md
+          gh release create "$TAG" dist/*.bin --draft --target "${GITHUB_SHA}" \
+            --title "SIGNALDuino ESP32 ${GITHUB_REF_NAME} $SHA" --notes-file notes.md
