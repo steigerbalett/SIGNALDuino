@@ -244,7 +244,39 @@ void handleSignal() {
   page += F("<dt>WiFi RSSI</dt><dd>");
   page += WiFi.RSSI();
   page += F(" dBm</dd>");
-  page += F("</dl><table><tr><th>Modul</th><th>Port</th><th>Frequenz</th><th>Modus</th><th>Nachr.</th><th>RSSI</th><th>FHEM</th><th>Pulse</th><th>FIFO</th><th>Verlust</th><th>Vorz.</th><th>Kurz</th><th>Pegel</th><th>MARC</th></tr>");
+#ifdef ESP32
+  {                                              // memory bars like on the WiFiManager info page
+    const uint32_t hTot = ESP.getHeapSize();
+    const uint32_t hFree = ESP.getFreeHeap();
+    page += F("<dt>Arbeitsspeicher (Heap)</dt><dd>Belegt / Gesamt Byte<br/><span id='shu'>");
+    page += hTot - hFree;
+    page += F("</span> / ");
+    page += hTot;
+    page += F("<br/><progress id='shp' value='");
+    page += hTot - hFree;
+    page += F("' max='");
+    page += hTot;
+    page += F("'></progress><br/>Frei <span id='sh'>");
+    page += hFree;
+    page += F("</span>, niedrigster Wert seit dem Start <span id='shm'>");
+    page += ESP.getMinFreeHeap();
+    page += F("</span>, groesster freier Block <span id='shb'>");
+    page += ESP.getMaxAllocHeap();
+    page += F("</span></dd><dt>Programmspeicher (Firmware)</dt><dd>Belegt / Gesamt Byte<br/>");
+    const uint32_t sk = ESP.getSketchSize();
+    const uint32_t skTot = sk + ESP.getFreeSketchSpace();
+    page += sk;
+    page += F(" / ");
+    page += skTot;
+    page += F("<br/><progress value='");
+    page += sk;
+    page += F("' max='");
+    page += skTot;
+    page += F("'></progress></dd>");
+  }
+#endif
+  page += F("</dl><small>Arbeitsspeicher: sinkt \"niedrigster Wert\" ueber Tage stetig, fehlt Speicher (Leck). Ist der groesste Block klein, obwohl viel frei ist, ist der Speicher zerstueckelt.</small>");
+  page += F("<table><tr><th>Modul</th><th>Port</th><th>Frequenz</th><th>Modus</th><th>Nachr.</th><th>RSSI</th><th>FHEM</th><th>Pulse</th><th>FIFO</th><th>Verlust</th><th>Vorz.</th><th>Kurz</th><th>Pegel</th><th>MARC</th></tr>");
   for (uint8_t r = 0; r < NUM_RADIO; r++) {
     if (!radioUsed[r]) continue;
     String v[STATUS_COLS];
@@ -265,19 +297,13 @@ void handleSignal() {
   page += radioLoopRate;
   page += F("</span>, WiFi <span id='sw'>");
   page += WiFi.RSSI();
-  page += F("</span> dBm");
-#ifdef ESP32
-  page += F(", Heap frei <span id='sh'>"); page += ESP.getFreeHeap();
-  page += F("</span>, min. <span id='shm'>"); page += ESP.getMinFreeHeap();
-  page += F("</span>, groesster Block <span id='shb'>"); page += ESP.getMaxAllocHeap();
-  page += F("</span> Byte");
-#endif
-  page += F(" <span id='so'></span><br>Letzte Pulse Modul 1 (us): <span id='st'>");
+  page += F("</span> dBm <span id='so'></span><br>Letzte Pulse Modul 1 (us): <span id='st'>");
   page += statusTrace();
   page += F("</span></small><hr>");
   page += F("<script>function sdUpd(){fetch('/api/status').then(r=>r.json()).then(d=>{"
             "for(const r in d.r){d.r[r].forEach((v,k)=>{const e=document.getElementById('s'+r+'_'+k);if(e)e.textContent=v;});}"
             "['u','c','l','w','t','h','hm','hb'].forEach(k=>{const e=document.getElementById('s'+k);if(e)e.textContent=d[k];});"
+            "const hp=document.getElementById('shp');if(hp&&d.h!==undefined){hp.value=hp.max-d.h;document.getElementById('shu').textContent=hp.max-d.h;}"
             "document.getElementById('so').textContent='';}).catch(()=>{document.getElementById('so').textContent='(keine Verbindung)';});}"
             "setInterval(sdUpd,2500);</script>");
   page += F("<p/>Github <a href='https://github.com/RFD-FHEM/SIGNALDuino'>https://github.com/RFD-FHEM/SIGNALDuino</a>");
