@@ -33,9 +33,10 @@ import re
 
 def git_basetag():
     # latest tag, forks / shallow clones may have no tags -> version from compile_config.h + commit
+    # the draft releases of the workflow (tags esp32-<branch>-<commit>) are no versions and are ignored
     try:
         return (
-            subprocess.check_output(["git", "describe", "--tags", "--first-parent", "--abbrev=1"], stderr=subprocess.DEVNULL)
+            subprocess.check_output(["git", "describe", "--tags", "--first-parent", "--abbrev=1", "--exclude", "esp32-*"], stderr=subprocess.DEVNULL)
             .strip()
             .decode("utf-8")
         )

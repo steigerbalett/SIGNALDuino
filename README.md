@@ -68,36 +68,48 @@ WMBus can be used on one module at a time. All pins (SCK, MISO, MOSI, CS/GDO0/GD
 ### ESP32 builds (GitHub Actions)
 
 `.github/workflows/esp32.yml` builds `esp32cc1101`, `esp32s`, `esp32cc1101_core2`, `esp8266cc1101` and `esp8266s` on every push and pull request.
-The artifacts contain `SIGNALDuino_<env>*.bin` for the OTA update (`/update`, ESP8266 also USB flash at 0x0) and for ESP32 `SIGNALDuino_<env>*_factory.bin` to flash via USB at address 0x0.
+The files are named `SIGNALDuino_<version>_<hardware>_<use>.bin`:
+
+| Hardware | Board | PlatformIO env |
+|---|---|---|
+| `ESP32_CC1101` | ESP32 with 1 to 4 CC1101 radio modules | `esp32cc1101` |
+| `ESP32_no-CC1101` | ESP32 with a simple 433 MHz receiver / transmitter | `esp32s` |
+| `ESP32_CC1101_core2-fallback` | as `ESP32_CC1101`, Arduino core 2.0.14 | `esp32cc1101_core2` |
+| `ESP8266_CC1101` | ESP8266 with CC1101 | `esp8266cc1101` |
+| `ESP8266_no-CC1101` | ESP8266 with a simple 433 MHz receiver / transmitter | `esp8266s` |
+
+`OTA-update` = update via web configuration (`/update`), `USB-first-flash` = ESP32 first installation via USB at address 0x0,
+`OTA-or-USB` = ESP8266, the same file for both. The release notes list the files in a table.
 On push and manual start all files are also stored as draft release (Releases page, one draft per branch, the previous draft of the branch is replaced).
 Publishing the draft creates the tag `esp32-<branch>-<commit>`. Requires "Read and write permissions" for workflows (Settings > Actions > General) if the repository restricts the token.
 
-#### Arduino core 3.x (pioarduino)
+#### Arduino core 4.x (pioarduino)
 
-`esp32s` and `esp32cc1101` use Arduino core 3.x (ESP-IDF 5) from [pioarduino](https://github.com/pioarduino/platform-espressif32), the official PlatformIO platform only provides core 2.x.
-`esp32cc1101_core2` (core 2.0.14, ESP-IDF 4.4) is kept as fallback. The core 3 builds use the partition table `min_spiffs.csv` (2 x 1.9 MB app instead of 2 x 1.25 MB).
+`esp32s` and `esp32cc1101` use Arduino core 4.0 (ESP-IDF 6.1, pioarduino 61.04.00) from [pioarduino](https://github.com/pioarduino/platform-espressif32), the official PlatformIO platform only provides core 2.x.
+`esp32cc1101_core2` (core 2.0.14, ESP-IDF 4.4) is kept as fallback. The core 3 / 4 builds use the partition table `min_spiffs.csv` (2 x 1.9 MB app instead of 2 x 1.25 MB).
+Changing from a core 3 firmware to core 4 works with the normal OTA update (same partition table).
 
-* **Changing from a core 2 firmware to this version requires flashing the `_factory.bin` via USB** (new partition scheme), an OTA update is not sufficient.
+* **Changing from a core 2 firmware to this version requires flashing the `_USB-first-flash.bin` via USB** (new partition scheme), an OTA update is not sufficient.
   This erases the configuration (EEPROM in NVS) and WiFi settings, so make a backup (`/bk`) first and restore it afterwards. Later updates via OTA (`/update`).
 * Local build: PlatformIO Core 6.1 or newer, in VS Code the PlatformIO or pioarduino IDE extension.
 
 #### Flash the factory image with a web installer
 
-The `_factory.bin` contains bootloader, partition table and firmware and is flashed at address **0x0**. No software installation is needed,
+The `_USB-first-flash.bin` contains bootloader, partition table and firmware and is flashed at address **0x0**. No software installation is needed,
 a browser with Web Serial support (Chrome, Edge, Opera on desktop) is enough:
 
 * **Espressif esptool-js** (official): https://espressif.github.io/esptool-js/
   1. Connect the ESP32 via USB.
   2. Press the **BOOT** button and keep it pressed until the serial port has been selected in the browser.
   3. Click *Connect*, select the serial port, release BOOT after the connection is established.
-  4. Set *Flash Address* to `0x0`, choose the `_factory.bin`, click *Program*.
+  4. Set *Flash Address* to `0x0`, choose the `_USB-first-flash.bin`, click *Program*.
 
   Optional *Erase Flash* before programming deletes the stored WiFi and CC1101 configuration.
-* **ESPHome Web**: https://web.esphome.io/ , hold **BOOT** as above, *Connect*, select the port, *Install*, select the `_factory.bin` (written at 0x0).
+* **ESPHome Web**: https://web.esphome.io/ , hold **BOOT** as above, *Connect*, select the port, *Install*, select the `_USB-first-flash.bin` (written at 0x0).
 
 If the port does not appear, install the USB driver (CP210x or CH340). If the connection fails with "Invalid head of packet" or `downloadMode:false`,
 the ESP32 is not in download mode: hold BOOT, press EN/RST briefly, release BOOT and connect again.
-After flashing, connect to the open WiFi access point of the SIGNALDuino to configure WiFi (or restore the backup). Later updates use the OTA `.bin` via `/update`.
+After flashing, connect to the open WiFi access point of the SIGNALDuino to configure WiFi (or restore the backup). Later updates use the `_OTA-update.bin` via `/update`.
 
 ### Signal from my device ist not detected
 

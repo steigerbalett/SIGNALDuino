@@ -180,6 +180,10 @@ void handleApiStatus() {                         // JSON for the live update of 
   j += F(",\"l\":"); j += radioLoopRate;
   j += F(",\"w\":"); j += WiFi.RSSI();
   j += F(",\"h\":"); j += ESP.getFreeHeap();
+#ifdef ESP32
+  j += F(",\"hm\":"); j += ESP.getMinFreeHeap();      // lowest value since the start: falls steadily = memory leak
+  j += F(",\"hb\":"); j += ESP.getMaxAllocHeap();     // largest free block: small while "h" is large = fragmentation
+#endif
   j += F(",\"t\":\""); j += statusTrace(); j += F("\",\"r\":{");
   bool first = true;
   for (uint8_t r = 0; r < NUM_RADIO; r++) {
@@ -261,12 +265,19 @@ void handleSignal() {
   page += radioLoopRate;
   page += F("</span>, WiFi <span id='sw'>");
   page += WiFi.RSSI();
-  page += F("</span> dBm <span id='so'></span><br>Letzte Pulse Modul 1 (us): <span id='st'>");
+  page += F("</span> dBm");
+#ifdef ESP32
+  page += F(", Heap frei <span id='sh'>"); page += ESP.getFreeHeap();
+  page += F("</span>, min. <span id='shm'>"); page += ESP.getMinFreeHeap();
+  page += F("</span>, groesster Block <span id='shb'>"); page += ESP.getMaxAllocHeap();
+  page += F("</span> Byte");
+#endif
+  page += F(" <span id='so'></span><br>Letzte Pulse Modul 1 (us): <span id='st'>");
   page += statusTrace();
   page += F("</span></small><hr>");
   page += F("<script>function sdUpd(){fetch('/api/status').then(r=>r.json()).then(d=>{"
             "for(const r in d.r){d.r[r].forEach((v,k)=>{const e=document.getElementById('s'+r+'_'+k);if(e)e.textContent=v;});}"
-            "['u','c','l','w','t'].forEach(k=>{const e=document.getElementById('s'+k);if(e)e.textContent=d[k];});"
+            "['u','c','l','w','t','h','hm','hb'].forEach(k=>{const e=document.getElementById('s'+k);if(e)e.textContent=d[k];});"
             "document.getElementById('so').textContent='';}).catch(()=>{document.getElementById('so').textContent='(keine Verbindung)';});}"
             "setInterval(sdUpd,2500);</script>");
   page += F("<p/>Github <a href='https://github.com/RFD-FHEM/SIGNALDuino'>https://github.com/RFD-FHEM/SIGNALDuino</a>");
