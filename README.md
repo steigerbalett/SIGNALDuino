@@ -134,7 +134,7 @@ First, sorry. This software is not perfect.
 1. Open one ore more issue for your development.
 2. Ask to be added to our repository or just fork it.
 3. Make your modifications and test them.
-4. Create a branch (git checkout -b my_branch)
-5. Commit your changes (git commit -am "<some description>")
-6. Push to a developer branch (git push dev-<xyz >my_branch)
+4. Create a branch (`git checkout -b my_branch`)
+5. Commit your changes (`git commit -am "<some description>"`)
+6. Push to a developer branch (`git push dev-<xyz> my_branch`)
 7. Open a Pull Request, put some useful informations there, what your extension does and why we should add it, reference to the open issues which are fixed whith this pull request.
