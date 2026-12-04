@@ -1,7 +1,10 @@
 name: esp32 build
-# builds the ESP32 firmware on every push / pull request and provides the files as artifacts:
-#  - SIGNALDuino_<env>*.bin           -> OTA update via web configuration (/update)
-#  - SIGNALDuino_<env>*_factory.bin   -> first flash via USB at address 0x0 (bootloader + partitions + app)
+# builds the ESP32 / ESP8266 firmware on every push / pull request and provides the files as artifacts,
+# named SIGNALDuino_<version>_<hardware>_<use>.bin:
+#  - <hardware>: ESP32_CC1101, ESP32_no-CC1101, ESP32_CC1101_core2-fallback, ESP8266_CC1101, ESP8266_no-CC1101
+#  - <use>: OTA-update (web configuration /update), USB-first-flash (ESP32, address 0x0: bootloader + partitions + app),
+#           OTA-or-USB (ESP8266, the same file for both, USB at 0x0)
+# esp32s / esp32cc1101: Arduino core 4.x (pioarduino), esp32cc1101_core2: Arduino core 2.0.14 (fallback)
 # on push / manual start all files are also stored as draft release (one draft per branch, older drafts of the branch are replaced)
 on:
   workflow_dispatch: null
@@ -25,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        envName: [esp32cc1101, esp32s]
+        envName: [esp32cc1101, esp32s, esp32cc1101_core2, esp8266cc1101, esp8266s]
 
     runs-on: ubuntu-latest
     steps:
@@ -40,11 +43,12 @@ jobs:
           path: |
             ~/.cache/pip
             ~/.platformio/.cache
-          key: ${{ matrix.envName }}-pio
+          key: ${{ matrix.envName }}-pio-${{ hashFiles('platformio.ini') }}
+          restore-keys: ${{ matrix.envName }}-pio-
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.10'
+          python-version: '3.12'
 
       - name: Install PlatformIO Core and esptool
         run: pip install --upgrade platformio esptool
@@ -55,7 +59,7 @@ jobs:
           set -o pipefail
           pio run -e ${{ matrix.envName }} | tee build.log
           BUILD=.pio/build/${{ matrix.envName }}
-          APP=$(find $BUILD -maxdepth 1 -name 'SIGNALDuino*.bin' | head -n1)
+          APP=$(find $BUILD -maxdepth 1 -name 'SIGNALDuino*.bin' ! -name '*factory.bin' | head -n1)
           [ -n "$APP" ] || APP=$BUILD/firmware.bin
           NAME=$(basename "$APP" .bin)
           echo "APP=$APP" >> $GITHUB_OUTPUT
@@ -66,35 +70,61 @@ jobs:
       - name: Create factory image
         run: |
           BUILD=.pio/build/${{ matrix.envName }}
-          BOOTAPP0=$(find ~/.platformio/packages/framework-arduinoespressif32 -name boot_app0.bin | head -n1)
+          APP="${{ steps.compile.outputs.APP }}"
+          NAME="${{ steps.compile.outputs.NAME }}"
+          # readable names: SIGNALDuino_<version>_<hardware>_<use>.bin
+          VER=${NAME#SIGNALDuino_${{ matrix.envName }}_}
+          VER=${VER%%+*}                               # without build date ('+' is not allowed in release file names)
+          case "${{ matrix.envName }}" in
+            esp32cc1101)       HW=ESP32_CC1101 ;;
+            esp32s)            HW=ESP32_no-CC1101 ;;
+            esp32cc1101_core2) HW=ESP32_CC1101_core2-fallback ;;
+            esp8266cc1101)     HW=ESP8266_CC1101 ;;
+            esp8266s)          HW=ESP8266_no-CC1101 ;;
+            *)                 HW=${{ matrix.envName }} ;;
+          esac
+          OUT="SIGNALDuino_${VER}_${HW}"
           mkdir -p dist
-          cp "${{ steps.compile.outputs.APP }}" dist/
-          python -m esptool --chip esp32 merge_bin -o dist/${{ steps.compile.outputs.NAME }}_factory.bin \
-            0x1000 $BUILD/bootloader.bin \
-            0x8000 $BUILD/partitions.bin \
-            0xe000 "$BOOTAPP0" \
-            0x10000 "${{ steps.compile.outputs.APP }}"
+          case "${{ matrix.envName }}" in
+            esp8266*)                                  # app is flashed at 0x0, no factory image needed
+              cp "$APP" "dist/${OUT}_OTA-or-USB.bin"
+              ;;
+            *)
+              cp "$APP" "dist/${OUT}_OTA-update.bin"
+              if [ -f "$BUILD/$NAME.factory.bin" ]; then # pioarduino creates the factory image
+                cp "$BUILD/$NAME.factory.bin" "dist/${OUT}_USB-first-flash.bin"
+              else                                     # core 2.x
+                BOOTAPP0=$(find ~/.platformio/packages/framework-arduinoespressif32 -name boot_app0.bin | head -n1)
+                python -m esptool --chip esp32 merge-bin -o "dist/${OUT}_USB-first-flash.bin" \
+                  0x1000 $BUILD/bootloader.bin \
+                  0x8000 $BUILD/partitions.bin \
+                  0xe000 "$BOOTAPP0" \
+                  0x10000 "$APP"
+              fi
+              ;;
+          esac
           ls -l dist
+          echo "OUT=$OUT" >> $GITHUB_ENV
 
       - name: Job summary
         run: |
-          echo "### ${{ matrix.envName }} (${{ github.sha }})" >> $GITHUB_STEP_SUMMARY
+          echo "### ${{ matrix.envName }} (${GITHUB_SHA})" >> $GITHUB_STEP_SUMMARY
           echo "| Flash | RAM |" >> $GITHUB_STEP_SUMMARY
           echo "|-------|-----|" >> $GITHUB_STEP_SUMMARY
           echo "| ${{ steps.compile.outputs.FLASH }} | ${{ steps.compile.outputs.RAM }} |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "\`${{ steps.compile.outputs.NAME }}.bin\`: OTA update (/update), \`${{ steps.compile.outputs.NAME }}_factory.bin\`: USB flash at 0x0" >> $GITHUB_STEP_SUMMARY
+          for f in dist/*.bin; do echo "- \`$(basename "$f")\`" >> $GITHUB_STEP_SUMMARY; done
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.compile.outputs.NAME }}
+          name: ${{ env.OUT }}
           path: dist/*.bin
           if-no-files-found: error
 
   release:
     needs: build
-    if: github.event_name != 'pull_request'
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}   # also if single environments failed
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -111,18 +141,38 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           ls -l dist
-          SLUG=$(echo "${{ github.ref_name }}" | sed 's/[^a-zA-Z0-9._-]/-/g')
-          SHA=$(echo "${{ github.sha }}" | cut -c1-7)
+          SLUG=$(echo "${GITHUB_REF_NAME}" | sed 's/[^a-zA-Z0-9._-]/-/g')
+          SHA=$(echo "${GITHUB_SHA}" | cut -c1-7)
           PREFIX="esp32-$SLUG-"
           TAG="$PREFIX$SHA"
           # replace older drafts of this branch, published releases are kept
           gh release list --limit 100 --json tagName,isDraft --jq ".[] | select(.isDraft and .tagName[0:${#PREFIX}] == \"$PREFIX\" and (.tagName[${#PREFIX}:] | test(\"^[0-9a-f]{7}$\"))) | .tagName" |
             while read -r OLD; do gh release delete "$OLD" --yes; done
+          VER=$(ls dist/*.bin | head -n1 | xargs basename | sed 's/^SIGNALDuino_\(.*\)_ESP[0-9]*_.*$/\1/')
           {
-            echo "ESP32 firmware, branch \`${{ github.ref_name }}\`, commit ${{ github.sha }}"
+            echo "Firmware from branch \`${GITHUB_REF_NAME}\`, commit ${GITHUB_SHA}"
             echo ""
-            echo "- \`*_factory.bin\`: first flash via USB at address 0x0"
-            echo "- other \`.bin\`: OTA update via web configuration (/update)"
+            echo "File names: \`SIGNALDuino_<version>_<hardware>_<use>.bin\`"
+            echo ""
+            echo "| Hardware | Which board | File for the update (web configuration \`/update\`) | File for the first installation via USB (address 0x0) |"
+            echo "|---|---|---|---|"
+            row() {                                     # $1 hardware, $2 description, $3 OTA suffix, $4 USB suffix
+              OTA=$(ls dist/*_"$1"_"$3".bin 2>/dev/null | xargs -r -n1 basename)
+              USB=$(ls dist/*_"$1"_"$4".bin 2>/dev/null | xargs -r -n1 basename)
+              [ -n "$OTA$USB" ] && echo "| **$1** | $2 | ${OTA:+\`$OTA\`} | ${USB:+\`$USB\`} |"
+              return 0
+            }
+            row ESP32_CC1101                "ESP32 with 1 to 4 CC1101 radio modules (recommended)" OTA-update USB-first-flash
+            row ESP32_no-CC1101             "ESP32 with a simple 433 MHz receiver / transmitter (no CC1101)" OTA-update USB-first-flash
+            row ESP32_CC1101_core2-fallback "ESP32 with CC1101, old Arduino core 2.0.14, only if the normal file causes problems" OTA-update USB-first-flash
+            row ESP8266_CC1101              "ESP8266 with CC1101" OTA-or-USB OTA-or-USB
+            row ESP8266_no-CC1101           "ESP8266 with a simple 433 MHz receiver / transmitter (no CC1101)" OTA-or-USB OTA-or-USB
+            echo ""
+            echo "- **OTA-update**: for a SIGNALDuino that already runs this firmware, upload in the web configuration under \`/update\`."
+            echo "- **USB-first-flash** (ESP32): first installation or change from core 2, flash via USB at address 0x0 (e.g. https://espressif.github.io/esptool-js/)."
+            echo "  New partition table: this erases the configuration, make a backup (\`/bk\`) first."
+            echo "- **OTA-or-USB** (ESP8266): the same file for the update and for USB at 0x0."
+            echo "- ESP32: Arduino core 4.x, core2-fallback: Arduino core 2.0.14."
           } > notes.md
-          gh release create "$TAG" dist/*.bin --draft --target "${{ github.sha }}" \
-            --title "SIGNALDuino ESP32 ${{ github.ref_name }} $SHA" --notes-file notes.md
+          gh release create "$TAG" dist/*.bin --draft --target "${GITHUB_SHA}" \
+            --title "SIGNALDuino $VER (branch ${GITHUB_REF_NAME})" --notes-file notes.md

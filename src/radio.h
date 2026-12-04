@@ -8,12 +8,12 @@
  * Every radio has its own telnet port (23 + radio number), its own decoder, FIFO, interrupt and EEPROM configuration,
  * so FHEM sees every CC1101 as its own SIGNALduino.
  *
- * Pinout ESP32 (compatible to SIGNALESP32 board from Ralf9, radio 1 = former single CC1101)
+ * Default pinout ESP32 WROOM, as SIGNALESP32 board from Ralf9 (radio 1 = former single CC1101 = Ralf9 B, radio 2 = A, 3 = C, 4 = D)
  *   radio  port  CS  GDO0(TX)  GDO2(RX)
  *   1      23     5   4        13
  *   2      24    27   26       25
- *   3      25    22   -        14
- *   4      26    33   -        21
+ *   3      25    17   21       22
+ *   4      26    32   -        33
  * Radios without GDO0 can receive ASK/OOK and xFSK, but only send xFSK (FIFO), no WMBus.
  */
 
@@ -40,13 +40,13 @@ extern uint8_t curRadio;
 // default pins, on ESP32 they can be changed in the web configuration (stored in EEPROM, EE_PIN_BASE)
 #if NUM_RADIO > 1
   #ifndef RADIO_CS_PINS
-    #define RADIO_CS_PINS      {5, 27, 22, 33}
+    #define RADIO_CS_PINS      {5, 27, 17, 32}
   #endif
   #ifndef RADIO_SEND_PINS
-    #define RADIO_SEND_PINS    {4, 26, RADIO_NO_PIN, RADIO_NO_PIN}
+    #define RADIO_SEND_PINS    {4, 26, 21, RADIO_NO_PIN}
   #endif
   #ifndef RADIO_RECEIVE_PINS
-    #define RADIO_RECEIVE_PINS {13, 25, 14, 21}
+    #define RADIO_RECEIVE_PINS {13, 25, 22, 33}
   #endif
 #else
   static const uint8_t RADIO_DEF_SEND = PIN_SEND;        // keep values, PIN_SEND / PIN_RECEIVE are redefined below
@@ -85,8 +85,37 @@ extern bool ccDisableds[NUM_RADIO];
 extern bool AfcEnableds[NUM_RADIO];
 extern bool wmbuses[NUM_RADIO];
 extern bool wmbus_ts[NUM_RADIO];
-extern char IB_1s[NUM_RADIO][15];  // 14 characters + '\0'
+extern char IB_1s[NUM_RADIO][15];
 extern volatile unsigned long lastTimes[NUM_RADIO];
+extern volatile uint32_t radioPulseCnt[NUM_RADIO];   // diagnostics: pulses (pin interrupts) per radio
+extern volatile uint32_t radioCronCnt;              // diagnostics: cronjob runs
+extern volatile uint32_t radioOvfCnt[NUM_RADIO];    // diagnostics: pulses lost, FIFO full
+extern uint32_t radioSameSign[NUM_RADIO];           // diagnostics: two pulses with the same sign in a row (level read wrong / pulse lost)
+extern uint32_t radioLoopRate;
+extern volatile uint32_t radioTrashCnt[NUM_RADIO];  // diagnostics: pulses < pulseMin (dropped)
+extern volatile uint32_t radioLevelRep[NUM_RADIO];
+extern volatile unsigned long radioPrevEdge[NUM_RADIO]; // glitch filter: edge before lastTimes
+extern volatile int radioPend[NUM_RADIO];           // glitch filter: pulse not yet passed on, 0 = none
+extern volatile bool radioLevel[NUM_RADIO];         // glitch filter: pin level after the last edge  // diagnostics: same pin level in two interrupts in a row (edge missed)
+#define RADIO_TRACE_LEN 64
+extern int radioTrace[RADIO_TRACE_LEN];             // diagnostics: last pulses of radio 1 (decoder input)
+extern uint8_t radioTracePos;                      // diagnostics: loop() runs per second
+
+// one lock for pulse FIFO / lastTimes: written by the pin interrupt, the cronjob timer task (other core) and read in loop
+#ifdef ESP32
+  extern portMUX_TYPE radioMux;
+  #define RADIO_LOCK_ISR()     portENTER_CRITICAL_ISR(&radioMux)
+  #define RADIO_UNLOCK_ISR()   portEXIT_CRITICAL_ISR(&radioMux)
+  #define RADIO_LOCK()         portENTER_CRITICAL(&radioMux)
+  #define RADIO_UNLOCK()       portEXIT_CRITICAL(&radioMux)
+  #define RADIO_PIN_HIGH(p)    (gpio_get_level((gpio_num_t)(p)) != 0)   // fast, IRAM safe (digitalRead of core 3.x checks the peripheral manager)
+#else
+  #define RADIO_LOCK_ISR()
+  #define RADIO_UNLOCK_ISR()
+  #define RADIO_LOCK()         noInterrupts()
+  #define RADIO_UNLOCK()       interrupts()
+  #define RADIO_PIN_HIGH(p)    (digitalRead(p) == HIGH)
+#endif
 namespace cc1101 {
   extern uint8_t ccmodes[NUM_RADIO];
   extern uint8_t revisions[NUM_RADIO];
@@ -128,6 +157,34 @@ inline uint16_t radioEE(uint16_t a) {
 }
 #define EEADR(a)               radioEE(a)
 
+// global settings of the web configuration, after the pin block (initialized in settingsInit, web-config.h)
+#define EE_SET_BASE            0x480
+#define EE_SET_MARK            0xC3
+#define EE_SET_LED             (EE_SET_BASE + 0x01)  // LED pin, RADIO_NO_PIN = no LED
+#define EE_SET_LEDINV          (EE_SET_BASE + 0x02)  // 1 = LED inverse
+#define EE_SET_WEBTO           (EE_SET_BASE + 0x03)  // web server timeout in minutes, 0 = always on
+#define EE_SET_MCMBL           (EE_SET_BASE + 0x04)  // 4 x MC min bit length, 0 = default
+#define EE_SET_FOFF            (EE_SET_BASE + 0x08)  // 4 x int8 frequency offset (FSCTRL0, 1.587 kHz steps)
+#define EE_SET_NAME            (EE_SET_BASE + 0x0C)  // 4 x module name
+#define EE_SET_NAMELEN         12
+#define EE_SET_USER            (EE_SET_BASE + 0x3C)  // web user
+#define EE_SET_USERLEN         16
+#define EE_SET_PASS            (EE_SET_BASE + 0x4C)  // web password, empty = no authentication
+#define EE_SET_PASSLEN         20
+#define EE_SET_HOST            (EE_SET_BASE + 0x60)  // hostname, empty = SIGNAL-ESP32-xxxxxx
+#define EE_SET_HOSTLEN         32
+#define EE_SET_END             (EE_SET_BASE + 0x80)
+
+#define CC_FOFF_BASE           ((int8_t)EEPROM.read(EE_SET_FOFF + curRadio))   // frequency offset of the current radio
+
+extern uint8_t radioLedPin;
+extern bool radioLedInv;
+extern uint32_t radioMsgCnt[NUM_RADIO];
+#define RADIO_LED(on)          do { if (radioLedPin != RADIO_NO_PIN) digitalWrite(radioLedPin, (bool)(on) != radioLedInv); } while (0)
+#define RADIO_MSG_CNT()        (radioMsgCnt[curRadio]++)
+
 #else
   #define EEADR(a)             (a)
+  #define CC_FOFF_BASE         0
+  #define RADIO_MSG_CNT()
 #endif

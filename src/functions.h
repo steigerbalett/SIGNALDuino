@@ -54,34 +54,33 @@
 //========================= Pulseauswertung ================================================
 #ifdef RADIO_CTX
 // one interrupt routine per radio, curRadio is not valid inside an interrupt
+// Glitch filter: a pulse is only passed on at the next valid edge. An edge less than pulseMin after the last one
+// is a spike: both edges are removed and the interrupted pulse continues. An edge with the same pin level as the
+// last one (an edge was missed, very short spike) is ignored. So the decoder always gets pulses with alternating polarity.
 static void IRAM_ATTR radioPulse(const uint8_t r) {
-  #ifdef ESP32
-    portMUX_TYPE mutex = portMUX_INITIALIZER_UNLOCKED;
-    portENTER_CRITICAL(&mutex);
-  #else
-    cli();
-  #endif
+  const bool level = RADIO_PIN_HIGH(radioPinReceive[r]);   // read the level first, as close to the edge as possible
+  RADIO_LOCK_ISR();
+  radioPulseCnt[r]++;
   const unsigned long Time = micros();
-  const unsigned long  duration = Time - lastTimes[r];
-  lastTimes[r] = Time;
-  if (duration >= pulseMin) {//kleinste zulaessige Pulslaenge
-    int sDuration;
-    if (duration < maxPulse) {//groesste zulaessige Pulslaenge, max = 32000
-      sDuration = int(duration);
+  if (level == radioLevel[r]) {             // edge missed, spike shorter than the interrupt latency
+    radioLevelRep[r]++;
+  } else {
+    const unsigned long duration = Time - lastTimes[r];
+    radioLevel[r] = level;
+    if (duration < pulseMin) {              // spike: remove it, the pulse before continues
+      radioTrashCnt[r]++;
+      lastTimes[r] = radioPrevEdge[r];
+      radioPend[r] = 0;
+    } else {
+      if (radioPend[r] != 0 && !FiFos[r].enqueue(radioPend[r])) radioOvfCnt[r]++;
+      int sDuration = duration < maxPulse ? int(duration) : maxPulse;   // groesste zulaessige Pulslaenge, max = 32000
+      if (level) sDuration = -sDuration;    // Wenn jetzt high ist, dann muss vorher low gewesen sein
+      radioPend[r] = sDuration;
+      radioPrevEdge[r] = lastTimes[r];
+      lastTimes[r] = Time;
     }
-    else {
-      sDuration = maxPulse; // Maximalwert set to maxPulse defined in lib.
-    }
-    if (isHigh(radioPinReceive[r])) { // Wenn jetzt high ist, dann muss vorher low gewesen sein, und dafuer gilt die gemessene Dauer.
-      sDuration = -sDuration;
-    }
-    FiFos[r].enqueue(sDuration);
-  } // else => trash
-  #ifdef ESP32
-    portEXIT_CRITICAL(&mutex);
-  #else
-    sei();
-  #endif
+  }
+  RADIO_UNLOCK_ISR();
 }
 
 void IRAM_ATTR handleInterrupt0() { radioPulse(0); }
@@ -166,15 +165,15 @@ void disableReceive() {
 //================================= EEProm commands ======================================
 // apply the runtime side effects of the feature flags without storing them in EEPROM
 #if defined (CMP_CC1101) && (defined (ESP8266) || defined (ESP32) || defined (ARDUINO_MAPLEMINI_F103CB))
-  void applyFunctions(const int8_t afc, const int8_t wmb, const int8_t wmb_t) {  // wmb / wmb_t: wmbus is a macro with RADIO_CTX
+  void applyFunctions(const int8_t afc, const int8_t wmb, const int8_t wmb_t) {
 #else
   void applyFunctions(const int8_t afc) {
 #endif
   #ifdef CMP_CC1101
     if (afc == 0) { // reset AFC
-      cc1101::freqOffAcc = 0;
+      cc1101::freqOffAcc = CC_FOFF_BASE;   // 0, on ESP the frequency offset of the web configuration
       cc1101::freqErrAvg = 0;
-      if (hasCC1101) cc1101::writeReg(static_cast<uint8_t>(0x0C), static_cast<uint8_t>(afc) ); // reset 0x0C: FSCTRL0 – Frequency Synthesizer Control
+      if (hasCC1101) cc1101::writeReg(static_cast<uint8_t>(0x0C), static_cast<uint8_t>(cc1101::freqOffAcc) ); // reset 0x0C: FSCTRL0 – Frequency Synthesizer Control
     }
     #if defined (ESP8266) || defined (ESP32)
       if (wmb == 1) { // WMBus

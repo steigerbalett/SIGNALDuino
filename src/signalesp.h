@@ -26,7 +26,7 @@
 #define EE_BANK_COUNT          10
 #define EE_BANK_MARK           0xB5
 #define EE_BANK_NAMELEN        12
-#define EE_SIZE                0x480 // banks end at 0x3A0, then radio 2-4 and pins (radio.h)
+#define EE_SIZE                0x500 // banks end at 0x3A0, then radio 2-4, pins and settings (radio.h)
 #define MAX_SRV_CLIENTS        2
 
 void serialEvent();
@@ -70,6 +70,13 @@ uint8_t radioCsPin[NUM_RADIO] = RADIO_CS_PINS;
 uint8_t radioPinSend[NUM_RADIO] = RADIO_SEND_PINS;
 uint8_t radioPinReceive[NUM_RADIO] = RADIO_RECEIVE_PINS;
 uint8_t radioSpiPin[3] = RADIO_SPI_PINS;
+uint8_t radioLedPin = PIN_LED;     // LED, can be changed in the web configuration (EE_SET_LED)
+#ifdef PIN_LED_INVERSE
+  bool radioLedInv = true;
+#else
+  bool radioLedInv = false;
+#endif
+uint32_t radioMsgCnt[NUM_RADIO];   // received messages per radio (status page)
 
 void radioLoadPins() {             // pins from web configuration
 #ifdef RADIO_PIN_CFG
@@ -122,6 +129,51 @@ String resetReason() {                   // reason of the last restart
   return ESP.getResetReason();
 #endif
 }
+
+// loop watchdog (ESP32): restart if loop() hangs longer than LOOP_WDT_S, started at the end of setup()
+#ifdef ESP32
+  #define LOOP_WDT_S 15
+  static bool loopWdtOn = false;
+  void loopWdtStart() {
+  #if ESP_IDF_VERSION_MAJOR >= 5
+    uint32_t idleMask = 0;               // keep the idle task supervision of the core configuration
+    #ifdef CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0
+      idleMask |= 1 << 0;
+    #endif
+    #ifdef CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1
+      idleMask |= 1 << 1;
+    #endif
+    esp_task_wdt_config_t cfg = { .timeout_ms = LOOP_WDT_S * 1000, .idle_core_mask = idleMask, .trigger_panic = true };
+    if (esp_task_wdt_reconfigure(&cfg) != ESP_OK) esp_task_wdt_init(&cfg);
+  #else
+    esp_task_wdt_init(LOOP_WDT_S, true);  // already initialized: only timeout and panic are changed
+  #endif
+    loopWdtOn = esp_task_wdt_add(NULL) == ESP_OK;
+  }
+  static uint32_t loopWdtPausedAt = 0;  // 0 = not paused
+  void loopWdtPause() {                 // before blocking calls (WiFi connect of WiFiManager, up to minutes)
+    if (loopWdtOn && !loopWdtPausedAt) esp_task_wdt_delete(NULL);
+    loopWdtPausedAt = millis() | 1;
+  }
+  void loopWdtResume() {
+    if (loopWdtOn && loopWdtPausedAt) esp_task_wdt_add(NULL);
+    loopWdtPausedAt = 0;
+  }
+  inline void loopWdtReset() {          // in loop(), a pause ends at the latest after 5 minutes (connect failed, no callback)
+    if (!loopWdtOn) return;
+    if (loopWdtPausedAt) {
+      if (millis() - loopWdtPausedAt > 300000UL) loopWdtResume();
+      return;
+    }
+    esp_task_wdt_reset();
+  }
+  #define LOOP_WDT_RESET() loopWdtReset()
+#else
+  void loopWdtPause() {}
+  void loopWdtResume() {}
+  #define LOOP_WDT_RESET() do { } while (0)
+#endif
+
 #include "web-config.h"
 #include "wifi-config.h"
 
@@ -134,6 +186,21 @@ SignalDetectorClass musterDecs[NUM_RADIO];
 volatile bool blinkLED = false;
 String cmdstring = "";
 volatile unsigned long lastTimes[NUM_RADIO];
+volatile uint32_t radioPulseCnt[NUM_RADIO];
+volatile uint32_t radioCronCnt;
+volatile uint32_t radioOvfCnt[NUM_RADIO];
+uint32_t radioSameSign[NUM_RADIO];
+uint32_t radioLoopRate;
+volatile uint32_t radioTrashCnt[NUM_RADIO];
+volatile uint32_t radioLevelRep[NUM_RADIO];
+volatile unsigned long radioPrevEdge[NUM_RADIO];
+volatile int radioPend[NUM_RADIO];
+volatile bool radioLevel[NUM_RADIO];
+int radioTrace[RADIO_TRACE_LEN];
+uint8_t radioTracePos;
+#ifdef ESP32
+  portMUX_TYPE radioMux = portMUX_INITIALIZER_UNLOCKED;
+#endif
 
 /*
 #define digitalLow(P) digitalWrite(P,LOW)
@@ -156,7 +223,7 @@ volatile unsigned long lastTimes[NUM_RADIO];
 bool hasCC1101s[NUM_RADIO];
 bool ccDisableds[NUM_RADIO];
 bool AfcEnableds[NUM_RADIO];
-char IB_1s[NUM_RADIO][15];         // Input Buffer one - capture commands, 14 characters + '\0' (always null terminated)
+char IB_1s[NUM_RADIO][15];         // Input Buffer one - capture commands, 14 characters + '\0'
 bool wmbuses[NUM_RADIO];
 bool wmbus_ts[NUM_RADIO];
 const char sos_sequence[] = "0101010001110001110001110001010100000000";
@@ -168,7 +235,7 @@ void IRAM_ATTR sosBlink (void *pArg) {
   const char* pChar;
   pChar = (const char*)pArg;      //OK in both C and C++
 
-  digitalWrite(PIN_LED, pChar[pos] == '1' ? HIGH : LOW);
+  RADIO_LED(pChar[pos] == '1');
   pos++;
   if (pos == sizeof(pChar) * sizeof(pChar[1]))
     pos = 0;
@@ -183,27 +250,28 @@ void restart(){
 }
 
 void IRAM_ATTR cronjob(__attribute__((unused)) void *pArg) {
+#ifdef ESP8266
   cli();
+#endif
   static uint16_t cnt = 0; // approximately every 35 minutes
+  radioCronCnt++;
 
   for (uint8_t r = 0; r < NUM_RADIO; r++) {  // curRadio is not valid here (timer task)
     if (!radioUsed[r]) continue;
-    const unsigned long  duration = micros() - lastTimes[r];
+    RADIO_LOCK();                    // the pin interrupt runs on the other core
+    const unsigned long now = micros();
+    const unsigned long  duration = now - lastTimes[r];
 
-    if (duration > maxPulse) {       // Auf Maximalwert pruefen.
-      int sDuration = maxPulse;
-      if (isLow(radioPinReceive[r])) {      // Wenn jetzt low ist, ist auch weiterhin low
-        sDuration = -sDuration;
-      }
-      FiFos[r].enqueue(sDuration);
-      lastTimes[r] = micros();
+    if (duration > maxPulse && duration < 0x80000000UL) {       // Auf Maximalwert pruefen.
+      if (radioPend[r] != 0) FiFos[r].enqueue(radioPend[r]);    // pulse before, from the glitch filter
+      radioPend[r] = 0;
+      FiFos[r].enqueue(radioLevel[r] ? maxPulse : -maxPulse);   // Wenn jetzt low ist, ist auch weiterhin low
+      lastTimes[r] = now;
+      radioPrevEdge[r] = now;
     }
+    RADIO_UNLOCK();
   }
-#ifdef PIN_LED_INVERSE
-  digitalWrite(PIN_LED, !blinkLED);
-#else
-  digitalWrite(PIN_LED, blinkLED);
-#endif
+  RADIO_LED(blinkLED);
   blinkLED = false;
 
   // Infrequent time uncritical jobs
@@ -211,11 +279,15 @@ void IRAM_ATTR cronjob(__attribute__((unused)) void *pArg) {
     getUptime();
     for (uint8_t r = 0; r < NUM_RADIO; r++) {
       musterDecs[r].reset();
+      RADIO_LOCK();
       FiFos[r].flush();
+      RADIO_UNLOCK();
     }
   }
   cnt++;
+#ifdef ESP8266
   sei();
+#endif
 }
 
 
@@ -226,10 +298,14 @@ void setup() {
   }
   Serial.print(F("Reset reason: "));
   Serial.println(resetReason());
+  eeBegin();
+  settingsInit();                  // web configuration: LED, names, frequency offset, ...
+  if (radioLedPin != RADIO_NO_PIN) pinMode(radioLedPin, OUTPUT);
 
   for (uint8_t r = 0; r < NUM_RADIO; r++) {
     Servers[r] = new WiFiServer(RADIO_PORT_BASE + r);
     lastTimes[r] = micros();
+    radioPrevEdge[r] = lastTimes[r];
     AfcEnableds[r] = true;
   }
   
@@ -265,7 +341,7 @@ void setup() {
       if (radioUsed[r]) Servers[r]->stop();  // end telnet server
     }
     Serial.print("WiFi lost connection. Reason: ");
-    Serial.println(info.wps_fail_reason);
+    Serial.println(info.wifi_sta_disconnected.reason);
     
   }, WiFiEvent_t::ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
 #endif
@@ -286,8 +362,6 @@ void setup() {
   WiFi.disconnect();
   WiFi.mode(WIFI_STA);
 
-  pinMode(PIN_LED, OUTPUT);
-  eeBegin();
   radioLoadPins();
   for (uint8_t r = 0; r < NUM_RADIO; r++) {
     if (radioPinReceive[r] != RADIO_NO_PIN) pinMode(radioPinReceive[r], INPUT);
@@ -306,6 +380,7 @@ for (curRadio = 0; curRadio < NUM_RADIO; curRadio++) {
 #endif
   radioUsed[curRadio] = true;
   initEEPROM();
+  if (EEPROM.read(EE_SET_MCMBL + curRadio)) musterDec.mcMinBitLen = EEPROM.read(EE_SET_MCMBL + curRadio);   // web configuration
 
 #ifdef CMP_CC1101
   if (csSet) {
@@ -338,12 +413,24 @@ curRadio = 0;
   wifiManager.setConfigPortalTimeoutCallback(restart);
   wifiManager.setConnectTimeout(60); // sets timeout for which to attempt connecting, useful if you get a lot of failed connects
   wifiManager.setConnectRetries(3);  // default 1
-  String hostName = F("SIGNAL-");
-  hostName += WiFi.getHostname();
-  hostName.toUpperCase(); // SIGNAL-ESP32-B06CD4, SIGNAL-ESP-DB7D13
+  String hostName = settingStr(EE_SET_HOST, EE_SET_HOSTLEN);   // web configuration
+  if (!hostName.length()) {
+    hostName = F("SIGNAL-");
+    const char *h = WiFi.getHostname();
+    if (h && *h) {
+      hostName += h;
+    } else {                       // core 3.x: hostname can be empty before WiFi is started
+      String mac = WiFi.macAddress();   // AA:BB:CC:DD:EE:FF -> ESP-DDEEFF
+      mac.replace(":", "");
+      hostName += F("ESP-");
+      hostName += mac.substring(6);
+    }
+    hostName.toUpperCase(); // SIGNAL-ESP32-B06CD4, SIGNAL-ESP-DB7D13
+  }
   wifiManager.setHostname(hostName); // set a custom hostname, sets sta and ap dhcp client id for esp32, and sta for esp8266
   wifiManager.setTitle(hostName); // set the webapp title, default WiFiManager
   wifiManager.setRemoveDuplicateAPs(false); // You can also remove or show duplicate networks (default is remove). Use this function to show (or hide) all networks.
+  wifiManager.setPreSaveConfigCallback(loopWdtPause);   // WiFi connect after "save" blocks the loop
   wifiManager.setSaveConfigCallback(saveConfigCallback); // called when wifi settings have been changed and connection was successful ( or setBreakAfterConfig(true) )
 
   // set static ip
@@ -425,7 +512,10 @@ curRadio = 0;
   os_timer_disarm(&blinksos);
 #endif
 
-digitalLow(PIN_LED);
+RADIO_LED(false);
+#ifdef ESP32
+  loopWdtStart();
+#endif
 }
 
 
@@ -433,9 +523,15 @@ digitalLow(PIN_LED);
 void loop() {
   wifiManager.process();
   webConfigLoop();
+  LOOP_WDT_RESET();
 
   static int aktVal = 0;
   bool state;
+  {                                         // diagnostics: loop runs per second
+    static uint32_t loops = 0, loopT = 0;
+    loops++;
+    if (millis() - loopT >= 1000) { radioLoopRate = loops; loops = 0; loopT = millis(); }
+  }
   for (curRadio = 0; curRadio < NUM_RADIO; curRadio++) {
   if (!radioUsed[curRadio]) continue;
   serialEvent();
@@ -445,9 +541,20 @@ void loop() {
   if (cc1101::ccmode == 3) {                // ASK/OOK = 3 (default)
 #endif
     while (FiFo.count()>0) {                // Puffer auslesen und an Dekoder uebergeben
+      RADIO_LOCK();                         // count is also changed by the interrupt
       aktVal = FiFo.dequeue();
+      RADIO_UNLOCK();
+      {                                     // diagnostics
+        static int lastVal[NUM_RADIO];
+        if ((aktVal ^ lastVal[curRadio]) >= 0 && aktVal != maxPulse && aktVal != -maxPulse) radioSameSign[curRadio]++;
+        lastVal[curRadio] = aktVal;
+        if (curRadio == 0) { radioTrace[radioTracePos] = aktVal; radioTracePos = (radioTracePos + 1) % RADIO_TRACE_LEN; }
+      }
       state = musterDec.decode(&aktVal);
-      if (state) blinkLED = true;           // LED blinken, wenn Meldung dekodiert
+      if (state) {                          // LED blinken, wenn Meldung dekodiert
+        blinkLED = true;
+        RADIO_MSG_CNT();
+      }
       if (FiFo.count()<120) yield();
     }
 #ifdef CMP_CC1101
