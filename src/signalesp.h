@@ -591,43 +591,44 @@ void loop() {
 size_t writeCallback(const uint8_t *buf, uint8_t len)
 {
 #ifdef _USE_WRITE_BUFFER
-  if (!serverClient || !serverClient.connected())
+  if (!serverClient || !serverClient.connected()) {
+    writeBufferCurrent = 0;   // nobody listens: do not send old data to the next client
     return 0;
+  }
 
-  size_t result = 0;
+  size_t done = 0;
 
   while (len > 0) {
-    size_t copy = (len > writeBufferSize - writeBufferCurrent ? writeBufferSize - writeBufferCurrent : len);
-    if (copy > 0)
-    {
-      memcpy(writeBuffer + writeBufferCurrent, buf, copy);
-      writeBufferCurrent = writeBufferCurrent + copy;
-    }
+    size_t space = writeBufferSize - writeBufferCurrent;
+    size_t copy = (len < space ? len : space);
+    // only copy out of buf: the caller's data can be a string constant in flash
+    memcpy(writeBuffer + writeBufferCurrent, buf, copy);
+    bool newline = (memchr(buf, '\n', copy) != nullptr);
+    writeBufferCurrent += copy;
+    buf += copy;
+    len -= copy;
+    done += copy;
+
     // Buffer full or \n detected - force send
-    if ((len == 1 && *buf == char(0xA)) || (writeBufferCurrent == writeBufferSize))
-    {
+    if (newline || writeBufferCurrent == writeBufferSize) {
       size_t byteswritten = 0;
-      if (serverClient && serverClient.connected()) {
+      if (serverClient.connected()) {
         byteswritten = serverClient.write(writeBuffer, writeBufferCurrent);
       }
-
+      if (byteswritten == 0) {
+        // client stalled or gone: drop the data instead of looping until the watchdog resets the ESP
+        writeBufferCurrent = 0;
+        return done;
+      }
       if (byteswritten < writeBufferCurrent) {
         memmove(writeBuffer, writeBuffer + byteswritten, writeBufferCurrent - byteswritten);
         writeBufferCurrent -= byteswritten;
       } else {
         writeBufferCurrent = 0;
       }
-      result += byteswritten;
-    }
-
-    // buffer full
-    len = len - copy;
-    if (len > 0)
-    {
-      memmove((void*)buf, buf + copy, len);
     }
   }
-  return len;
+  return done;
 
 #else
 
