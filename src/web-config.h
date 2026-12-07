@@ -101,6 +101,22 @@ static void webCheck(String &p, const char *name, const __FlashStringHelper *txt
   p += F("> "); p += txt; p += F("</label> ");
 }
 
+// X5: back to <url> as soon as the device answers again (after it was gone once); meta refresh as fallback
+static void webBackAfterRestart(String &p, const __FlashStringHelper *url) {
+  p += F("<meta http-equiv='refresh' content='90;url="); p += url; p += F("'>"
+         "<script>var g=0,n=0,t=setInterval(function(){n++;var c=new AbortController();setTimeout(function(){c.abort()},2500);"
+         "fetch('/',{cache:'no-store',signal:c.signal}).then(function(){if(g||n>8){clearInterval(t);location.href='");
+  p += url;
+  p += F("'}}).catch(function(){g=1})},2000)</script>");
+}
+
+// X6: name every field by its label, the text before it or the first cell of its row
+static const char WEB_A11Y[] PROGMEM =
+  "<script>document.querySelectorAll('input:not([type=hidden]),select').forEach(function(c){if(c.labels&&c.labels.length||c.getAttribute('aria-label'))return;"
+  "var p=c.previousSibling,t='';while(p&&!t){t=(p.textContent||'').trim();p=p.previousSibling}"
+  "if(!t){var r=c.closest('tr');if(r){t=r.cells[0].textContent.trim();var h=r.parentNode.rows[0].cells[c.closest('td').cellIndex];if(h&&h!==r.cells[0]&&h.textContent.trim())t+=' '+h.textContent.trim()}}"
+  "if(t)c.setAttribute('aria-label',t)})</script>";
+
 static bool webArg(const char *name) {
   return WS->hasArg(name);
 }
@@ -582,7 +598,8 @@ static void handleConfigRadio() {
     if (a == "rb" && !pinErr) {
       String p;
       webHead(p);
-      p += F("<meta http-equiv='refresh' content='15;url=/sd'>Gespeichert, Neustart ...");
+      webBackAfterRestart(p, F("/sd"));
+      p += F("Gespeichert, Neustart ... Die Seite l&auml;dt sich selbst neu, sobald das Ger&auml;t wieder antwortet.");
       p += FPSTR(HTTP_END);
       WS->send(200, FPSTR(HTTP_HEAD_CT), p);
       webRestartAt = millis() + 1000;           // restart from loop, after the response is sent
@@ -686,11 +703,14 @@ static void handleConfigRadio() {
 
 #ifdef RADIO_PIN_CFG
 #endif
-  p += F("<fieldset><legend>Decoder</legend>");
-  webCheck(p, "ms", F("MS"), musterDec.MSenabled);
-  webCheck(p, "mu", F("MU"), musterDec.MUenabled);
-  webCheck(p, "mc", F("MC"), musterDec.MCenabled);
-  webCheck(p, "mr", F("Mred"), musterDec.MredEnabled);
+  p += F("<fieldset><legend>Decoder</legend><small>Welche Nachrichten an FHEM gehen. Im Normalfall so lassen, wie sie sind.</small><br>");
+  webCheck(p, "ms", F("MS <small>Nachrichten mit Sync (die meisten Thermometer, Funksteckdosen)</small>"), musterDec.MSenabled);
+  p += F("<br>");
+  webCheck(p, "mu", F("MU <small>Nachrichten ohne Sync, FHEM sucht das Muster selbst</small>"), musterDec.MUenabled);
+  p += F("<br>");
+  webCheck(p, "mc", F("MC <small>Manchester-Nachrichten (z.&nbsp;B. Oregon, Hideki, LaCrosse)</small>"), musterDec.MCenabled);
+  p += F("<br>");
+  webCheck(p, "mr", F("Mred <small>k&uuml;rzere Ausgabe, spart Zeit auf der Leitung</small>"), musterDec.MredEnabled);
 #ifndef CMP_CC1101
   p += F("<input type='hidden' name='mn' value='");      // no cc1101 table: keep name
   p += settingStr(EE_SET_NAME + curRadio * EE_SET_NAMELEN, EE_SET_NAMELEN);
@@ -700,15 +720,20 @@ static void handleConfigRadio() {
   if (EEPROM.read(EE_SET_MCMBL + curRadio)) p += EEPROM.read(EE_SET_MCMBL + curRadio);
   p += F("'> <small>leer = Standard (17)</small>");
 #ifdef CMP_CC1101
-  webCheck(p, "afc", F("AFC"), AfcEnabled);
-  webCheck(p, "wm", F("WMBus"), wmbus);
-  webCheck(p, "wt", F("WMBus T"), wmbus_t);
+  p += F("<br>");
+  webCheck(p, "afc", F("AFC <small>gleicht kleine Frequenzabweichungen des Senders aus</small>"), AfcEnabled);
+  p += F("<br>");
+  webCheck(p, "wm", F("WMBus <small>Funk-Z&auml;hler (Wireless M-Bus, Modus S)</small>"), wmbus);
+  p += F("<br>");
+  webCheck(p, "wt", F("WMBus T <small>Funk-Z&auml;hler im Modus T</small>"), wmbus_t);
 #endif
   p += F("</fieldset>");
 
 #ifdef CMP_CC1101
   uint8_t act = EEPROM.read(EEADR(EE_BANK_ACT));
-  p += F("<fieldset><legend>B&auml;nke</legend><select name='b'>");
+  p += F("<fieldset><legend>B&auml;nke</legend><small>Eine Bank merkt sich die komplette Funk-Einstellung (Register, Sendeleistung, Decoder). "
+         "So kann man schnell zwischen zwei Einstellungen wechseln, z.&nbsp;B. 433 und 868&nbsp;MHz. * = gerade aktiv.</small><br>"
+         "<select name='b' aria-label='Bank'>");
   for (uint8_t i = 0; i < EE_BANK_COUNT; i++) {
     String t = String(i) + F(": ");
     if (bankValid(i)) {
@@ -725,7 +750,7 @@ static void handleConfigRadio() {
     if (i == act) t += F(" *");
     webOpt(p, String(i), t, i == act);
   }
-  p += F("</select> Name <input name='n' maxlength='12' size='10'><br>"
+  p += F("</select> <label>Name <input name='n' maxlength='12' size='10'></label><br>"
          "<button name='a' value='bs'>Aktuelle Werte in Bank speichern</button> "
          "<button name='a' value='bl'>Bank laden</button></fieldset>");
 #endif
@@ -765,6 +790,7 @@ static void handleConfigRadio() {
          "<input type='file' name='f' accept='.sdc'> <button>Backup einspielen</button>"
          "<br><small>Sichert die komplette Konfiguration aller Module, B&auml;nke, Pins und Systemeinstellungen (ohne WLAN-Zugangsdaten).</small></fieldset></form>");
 #endif
+  p += FPSTR(WEB_A11Y);
   p += F("<hr><button type='button' onclick=\"location.href='/wifi'\">WLAN</button> "
          "<button type='button' onclick=\"location.href='/update'\">Firmware-Update (OTA)</button> "
          "<button type='button' onclick=\"location.href='/info'\">Info</button> "
@@ -827,9 +853,9 @@ static void handleOtaDone() {
   const bool ok = !Update.hasError() && Update.isFinished();
   String p;
   webHead(p);
-  p += F("<meta http-equiv='refresh' content='20;url=/'>");
   if (ok) {
-    p += F("<h3>Update erfolgreich</h3>Neustart, die Seite wird in 20 s neu geladen ...");
+    webBackAfterRestart(p, F("/"));
+    p += F("<h3>Update erfolgreich</h3>Neustart, die Seite l&auml;dt sich selbst neu, sobald das Ger&auml;t wieder antwortet.");
   } else {
     p += F("<h3>Update fehlgeschlagen</h3>");
     p += Update.errorString();
@@ -884,7 +910,8 @@ static void handleRestoreDone() {
   if (ok) {
     for (uint16_t i = 0; i < EE_SIZE; i++) EEPROM.write(i, rsBuf[6 + i]);
     EEPROM.commit();
-    p += F("<meta http-equiv='refresh' content='20;url=/'><h3>Konfiguration wiederhergestellt</h3>Neustart ...");
+    webBackAfterRestart(p, F("/"));
+    p += F("<h3>Konfiguration wiederhergestellt</h3>Neustart ...");
     webRestartAt = millis() + 1500;
   } else {
     p += F("<h3>Ung&uuml;ltige Backup-Datei</h3><a href='/sd'>Zur&uuml;ck</a>");
