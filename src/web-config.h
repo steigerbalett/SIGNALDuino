@@ -430,7 +430,10 @@ static void webHead(String &p) {
   p += FPSTR(HTTP_HEAD_START);
   p.replace(FPSTR(T_v), F("SIGNAL-ESP"));
   p += FPSTR(HTTP_STYLE);
-  p += F("<style>.wrap{max-width:560px}select,input{width:auto;padding:4px}fieldset{margin:8px 0}td{padding:2px 6px}button{margin:4px 0}</style>");
+  p += F("<style>.wrap{display:block;max-width:560px;margin:auto}select,input{width:auto;max-width:100%;padding:4px}fieldset{margin:8px 0;min-width:0}"
+         "table{width:100%}td{padding:2px 6px;vertical-align:top}td:first-child{width:35%}td small{display:block}"
+         "small{overflow-wrap:anywhere}input[name=reg]{width:100%}summary{cursor:pointer;padding:8px 0;font-weight:bold}button{margin:4px 0}"
+         "@media(max-width:480px){td{display:block;width:auto!important;padding:2px 0}td:first-child{padding-top:8px;font-weight:bold}select{width:100%}}</style>");
   p += FPSTR(HTTP_HEAD_END);
   if (EEPROM.read(EE_WM_THEME)) p.replace(FPSTR(T_c), F("invert"));
 }
@@ -593,7 +596,7 @@ static void handleConfigRadio() {
   String p;
   p.reserve(7000);
   webHead(p);
-  p += F("<h3>SIGNAL-ESP</h3><small>" PROGVERS " | Uptime ");
+  p += F("<h3>SIGNAL-ESP</h3><small translate='no'>" PROGVERS " | Uptime ");
   p += getUptime();
   p += F(" s</small><p>");
   for (uint8_t r = 0; r < NUM_RADIO; r++) {     // radio selection
@@ -621,7 +624,25 @@ static void handleConfigRadio() {
   webCheck(p, "on", F("aktiv (nach Neustart)"), EEPROM.read(EEADR(EE_CC_OFF)) != 1);
   p += F("</td></tr><tr><td>Name</td><td><input name='mn' maxlength='11' size='12' value='");
   p += settingStr(EE_SET_NAME + curRadio * EE_SET_NAMELEN, EE_SET_NAMELEN);
-  p += F("'></td></tr><tr><td>Frequenz MHz</td><td><input name='f' type='number' step='any' min='300' max='928' value='");
+  p += F("'></td></tr>");
+  {                                             // rfmode of this module: the usual way to set it up, so first
+    const String act = rfPresetActive();
+    p += F("<tr><td>rfmode</td><td><select name='rf'>");
+    if (!act.length()) webOpt(p, String(), F("benutzerdefiniert"), true);
+    webOpt(p, F("s4"), F("SlowRF 433 MHz (ASK/OOK, Standard)"), act == "s4");
+    webOpt(p, F("s8"), F("SlowRF 868 MHz (ASK/OOK, Standard)"), act == "s8");
+    String n;
+    for (uint8_t i = 0; (n = rfPresetName(i)).length(); i++) webOpt(p, String(i), n, act == String(i));
+    p += F("</select> <button name='a' value='rm' onclick=\"return confirm('rfmode laden? Die CC1101-Werte dieses Moduls werden ersetzt.')\">rfmode laden</button>"
+           "<small>Der aktuelle rfmode ist vorausgew&auml;hlt. SlowRF = Werkseinstellungen, FSK = Register des FHEM-rfmode, WMBus wird bei WMBus_S/T aktiviert. "
+           "In FHEM die passenden MN-Protokolle aktivieren, Attribut rfmode nicht zus&auml;tzlich setzen.</small></td></tr>");
+  }
+  p += F("</table></fieldset>");
+#endif
+  // S1: everything below the rfmode is for experts, closed until opened (the browser remembers it)
+  p += F("<details id='xp' ontoggle=\"try{localStorage.sdxp=this.open?1:''}catch(e){}\"><summary>Experten: CC1101-Register, Decoder, B&auml;nke</summary>");
+#ifdef CMP_CC1101
+  p += F("<fieldset><legend>CC1101-Register</legend><table><tr><td>Frequenz MHz</td><td><input name='f' type='number' step='any' min='300' max='928' value='");
   p += String(ccFreq(), 3);
   p += F("'></td></tr><tr><td>Frequenz-Offset kHz</td><td><input name='fo' type='number' step='any' min='-203' max='201' value='");
   p += String((int8_t)EEPROM.read(EE_SET_FOFF + curRadio) * (26000.0f / 16384.0f), 1);
@@ -654,27 +675,13 @@ static void handleConfigRadio() {
   }
   if (!found) webOpt(p, cc1101::dec2hex(pa), String(F("0x")) + cc1101::dec2hex(pa), true);
   p += F("</select></td></tr><tr><td>Register</td><td><input name='reg' placeholder='z.B. 0D21 0E65' size='24'></td></tr></table>");
-  p += F("<small>Register (Adr Wert, hex): ");
+  p += F("<small translate='no'>Register (Adr Wert, hex): ");
   for (uint8_t i = 0; i < EE_CC1101_CFG_SIZE; i++) {
     p += cc1101::dec2hex(ccEE(i));
     p += (i & 7) == 7 ? F(" | ") : F(" ");
   }
   p += F("</small></fieldset>");
 
-  {                                             // rfmode of this module
-    const String act = rfPresetActive();
-    p += F("<fieldset><legend>rfmode ");
-    p += radioName(curRadio);
-    p += F("</legend><select name='rf'>");
-    if (!act.length()) webOpt(p, String(), F("benutzerdefiniert"), true);
-    webOpt(p, F("s4"), F("SlowRF 433 MHz (ASK/OOK, Standard)"), act == "s4");
-    webOpt(p, F("s8"), F("SlowRF 868 MHz (ASK/OOK, Standard)"), act == "s8");
-    String n;
-    for (uint8_t i = 0; (n = rfPresetName(i)).length(); i++) webOpt(p, String(i), n, act == String(i));
-    p += F("</select> <button name='a' value='rm' onclick=\"return confirm('rfmode laden? Die CC1101-Werte dieses Moduls werden ersetzt.')\">rfmode laden</button>"
-           "<br><small>Der aktuelle rfmode ist vorausgew&auml;hlt. SlowRF = Werkseinstellungen, FSK = Register des FHEM-rfmode, WMBus wird bei WMBus_S/T aktiviert. "
-           "In FHEM die passenden MN-Protokolle aktivieren, Attribut rfmode nicht zus&auml;tzlich setzen.</small></fieldset>");
-  }
 #endif
 
 #ifdef RADIO_PIN_CFG
@@ -722,6 +729,7 @@ static void handleConfigRadio() {
          "<button name='a' value='bs'>Aktuelle Werte in Bank speichern</button> "
          "<button name='a' value='bl'>Bank laden</button></fieldset>");
 #endif
+  p += F("</details><script>try{if(localStorage.sdxp)document.getElementById('xp').open=true}catch(e){}</script>");
 
   p += F("<fieldset><legend>System (alle Module)</legend><table><tr><td>Hostname</td><td><input name='hn' maxlength='31' size='20' placeholder='SIGNAL-ESP32-...' value='");
   p += settingStr(EE_SET_HOST, EE_SET_HOSTLEN);

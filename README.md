@@ -40,6 +40,7 @@ CC1101 module on/off, frequency, bWidth, rAmpl, sens, modulation, data rate, dev
 decoder flags (MS, MU, MC, Mred, AFC, WMBus) for every CC1101 module, 10 banks to store/load complete CC1101 configurations, and firmware update (OTA) via `/update`.
 "rfmode" (per module, the active rfmode is preselected) loads "SlowRF 433 MHz" / "SlowRF 868 MHz" (default register set as FHEM rfmode `SlowRF`, ASK/OOK, bWidth 325 kHz, rAmpl 42 dB, sens 8 dB, 433.920 or 868.350 MHz, TX power 5 dBm)
 or one of the FSK presets of FHEM (Lacrosse, Bresser, Fine Offset, PCA301, KOPP_FC, WMBus_S/T, ...): factory settings plus the register values of the FHEM rfmode, WMBus is enabled for WMBus_S/T. The matching MN protocols must be enabled in FHEM.
+The rfmode is at the top next to module on/off and name; the CC1101 registers, decoder flags and banks are in the closed section "Experten" (the browser remembers whether it is open).
 To save resources the web server is stopped after 5 minutes uptime unless the configuration page was opened
 or (ESP32) a password is set; the status page shows when it stops. "Speichern" applies the settings at once;
 if a change needs a restart (module on/off, hostname, pins) the page says so and offers "Jetzt neu starten".
