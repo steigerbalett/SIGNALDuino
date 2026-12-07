@@ -6,6 +6,7 @@ name: esp32 build
 #           OTA-or-USB (ESP8266, the same file for both, USB at 0x0)
 # esp32s / esp32cc1101: Arduino core 4.x (pioarduino), esp32cc1101_core2: Arduino core 2.0.14 (fallback)
 # on push / manual start all files are also stored as draft release (one draft per branch, older drafts of the branch are replaced)
+# a version tag <upstream version>-SBMOD (e.g. 4.0.12-dev+20261027-SBMOD) builds the same files with this version and publishes them as release under the tag
 on:
   workflow_dispatch: null
   pull_request:
@@ -17,6 +18,8 @@ on:
   push:
     branches:
       - '**'
+    tags:                      # version tags = upstream version + -SBMOD (path filters are not used for tags)
+      - '*-SBMOD'
     paths:
       - 'src/**'
       - 'platformio.ini'
@@ -145,12 +148,18 @@ jobs:
           SHA=$(echo "${GITHUB_SHA}" | cut -c1-7)
           PREFIX="esp32-$SLUG-"
           TAG="$PREFIX$SHA"
+          if [ "${GITHUB_REF_TYPE}" != tag ]; then
           # replace older drafts of this branch, published releases are kept
           gh release list --limit 100 --json tagName,isDraft --jq ".[] | select(.isDraft and .tagName[0:${#PREFIX}] == \"$PREFIX\" and (.tagName[${#PREFIX}:] | test(\"^[0-9a-f]{7}$\"))) | .tagName" |
             while read -r OLD; do gh release delete "$OLD" --yes; done
+          fi
           VER=$(ls dist/*.bin | head -n1 | xargs basename | sed 's/^SIGNALDuino_\(.*\)_ESP[0-9]*_.*$/\1/')
           {
-            echo "Firmware from branch \`${GITHUB_REF_NAME}\`, commit ${GITHUB_SHA}"
+            if [ "${GITHUB_REF_TYPE}" = tag ]; then
+              echo "SIGNALDuino ${GITHUB_REF_NAME} (RFD-FHEM/SIGNALDuino with the changes of this fork), commit ${GITHUB_SHA}"
+            else
+              echo "Firmware from branch \`${GITHUB_REF_NAME}\`, commit ${GITHUB_SHA}"
+            fi
             echo ""
             echo "File names: \`SIGNALDuino_<version>_<hardware>_<use>.bin\`"
             echo ""
@@ -174,5 +183,10 @@ jobs:
             echo "- **OTA-or-USB** (ESP8266): the same file for the update and for USB at 0x0."
             echo "- ESP32: Arduino core 4.x, core2-fallback: Arduino core 2.0.14."
           } > notes.md
-          gh release create "$TAG" dist/*.bin --draft --target "${GITHUB_SHA}" \
-            --title "SIGNALDuino $VER (branch ${GITHUB_REF_NAME})" --notes-file notes.md
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then          # version tag: published release under this tag
+            gh release create "${GITHUB_REF_NAME}" dist/*.bin --verify-tag --latest \
+              --title "SIGNALDuino ${GITHUB_REF_NAME}" --notes-file notes.md
+          else
+            gh release create "$TAG" dist/*.bin --draft --target "${GITHUB_SHA}" \
+              --title "SIGNALDuino $VER (branch ${GITHUB_REF_NAME})" --notes-file notes.md
+          fi

@@ -45,7 +45,7 @@ def git_basetag():
     version = "0.0.0"
     try:
         with open(os.path.join("src", "compile_config.h"), encoding="utf-8") as f:
-            m = re.search(r'#define\s+PROGVERS\s+"([0-9.]+)', f.read())
+            m = re.search(r'#define\s+PROGVERS\s+"([^"]+)"', f.read())
             if m:
                 version = m.group(1)
     except Exception:
@@ -59,7 +59,7 @@ def git_basetag():
 reftype = os.environ.get('GITHUB_REF_TYPE','local')
 basetag = git_basetag()
 # GITHUB_REF_SLUG is set by rlespinasse/github-slug-action, else use GITHUB_REF_NAME
-refslug = os.environ.get('GITHUB_REF_SLUG') or re.sub(r'[^a-zA-Z0-9._-]', '-', os.environ.get('GITHUB_REF_NAME', ''))
+refslug = os.environ.get('GITHUB_REF_SLUG') or re.sub(r'[^a-zA-Z0-9._+-]', '-', os.environ.get('GITHUB_REF_NAME', ''))   # '+' kept: version tags like 4.0.12-dev+20261027-SBMOD
 
 if (reftype == 'branch') :
     build_version = basetag+("-"+refslug if refslug else "")+"+"+date

@@ -84,7 +84,8 @@ The files are named `SIGNALDuino_<version>_<hardware>_<use>.bin`:
 `OTA-update` = update via web configuration (`/update`), `USB-first-flash` = ESP32 first installation via USB at address 0x0,
 `OTA-or-USB` = ESP8266, the same file for both. The release notes list the files in a table.
 On push and manual start all files are also stored as draft release (Releases page, one draft per branch, the previous draft of the branch is replaced).
-Publishing the draft creates the tag `esp32-<branch>-<commit>`. Requires "Read and write permissions" for workflows (Settings > Actions > General) if the repository restricts the token.
+Publishing the draft creates the tag `esp32-<branch>-<commit>`.
+A release uses the version of the upstream repository RFD-FHEM/SIGNALDuino plus `-SBMOD`, e.g. `4.0.12-dev+20261027-SBMOD` (pushed with `git tag 4.0.12-dev+20261027-SBMOD` and `git push origin 4.0.12-dev+20261027-SBMOD`): it builds the files with this version and publishes them directly as release; the firmware reports this version (`V 4.0.12-dev+20261027-SBMOD ...`). Requires "Read and write permissions" for workflows (Settings > Actions > General) if the repository restricts the token.
 
 #### Arduino core 4.x (pioarduino)
 
