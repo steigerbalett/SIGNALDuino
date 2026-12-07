@@ -238,6 +238,14 @@ void handleSignal() {
   page += String(ESP.getVcc() / 1000.0, 2); // using a float and 2 decimal places
   page += F(" Volt</dd>");
 #endif
+  page += F("<dt>Webserver</dt><dd>");
+  if (!webOffAtMin() || webKeepOpen) page += F("bleibt an");
+  else if (millis() < webOffAtMin() * 60000UL) {
+    page += F("schaltet sich in ");
+    page += (webOffAtMin() * 60000UL - millis()) / 60000UL + 1;
+    page += F(" min ab. Danach erreichbar nach einem Neustart. Wer die Konfiguration &ouml;ffnet, h&auml;lt ihn an.");
+  }
+  page += F("</dd>");
   page += F("<dt>Letzter Neustart</dt><dd>");
   page += resetReason();
   page += F("</dd>");

@@ -29,6 +29,7 @@ extern bool radioUsed[NUM_RADIO];
 #define WS wifiManager.server
 
 bool webKeepOpen = false;               // set as soon as the config page has been opened
+static bool webRebootNeeded = false;    // a saved setting works only after a restart (module on/off, hostname, pins)
 bool webPortalOn = true;
 uint32_t webRestartAt = 0;              // restart requested (millis), done in loop after the response is sent
 
@@ -45,6 +46,14 @@ String settingStr(uint16_t adr, uint8_t len) {
     s += c;
   }
   return s;
+}
+
+// minutes after start when the web server stops, 0 = stays on (setting 0, or a password is set on the ESP32)
+static uint8_t webOffAtMin() {
+#ifdef ESP32
+  if (settingStr(EE_SET_PASS, EE_SET_PASSLEN).length() > 0) return 0;
+#endif
+  return EEPROM.read(EE_SET_WEBTO);
 }
 
 static void settingWriteStr(uint16_t adr, uint8_t len, const String &s) {
@@ -353,7 +362,9 @@ static void ccApplyForm() {
       if (hasCC1101) cc1101::writePatable();
     }
   }
-  EEPROM.write(EEADR(EE_CC_OFF), webArg("on") ? 0 : 1);
+  const uint8_t off = webArg("on") ? 0 : 1;
+  if (EEPROM.read(EEADR(EE_CC_OFF)) != off) webRebootNeeded = true;
+  EEPROM.write(EEADR(EE_CC_OFF), off);
   if (hasCC1101) cc1101::setReceiveMode();
 }
 #endif // CMP_CC1101
@@ -377,7 +388,9 @@ static void webApplySettings() {         // module name, frequency offset, MC mi
     if (hasCC1101) cc1101::writeReg(0x0C, (uint8_t)(int8_t)st);
   }
 #endif
-  settingWriteStr(EE_SET_HOST, EE_SET_HOSTLEN, webClean(WS->arg(F("hn")), true));
+  const String host = webClean(WS->arg(F("hn")), true);
+  if (host != settingStr(EE_SET_HOST, EE_SET_HOSTLEN)) webRebootNeeded = true;
+  settingWriteStr(EE_SET_HOST, EE_SET_HOSTLEN, host);
   int16_t to = WS->arg(F("to")).toInt();
   EEPROM.write(EE_SET_WEBTO, to < 0 ? 0 : (to > 255 ? 255 : to));
 #ifdef ESP32
@@ -478,6 +491,8 @@ static bool webSavePins() {
   for (uint8_t i = 0; i < cnt; i++)
     for (uint8_t j = i + 1; j < cnt; j++)
       if (used[i] == used[j]) return false;                            // pin used twice
+  for (uint8_t i = 0; i < PIN_CNT; i++) if (pinCur(i) != v[i]) webRebootNeeded = true;
+  if (EEPROM.read(EE_SET_LED) != led) webRebootNeeded = true;
   EEPROM.write(EE_PIN_BASE, EE_PIN_MARK);
   for (uint8_t i = 0; i < PIN_CNT; i++) EEPROM.write(EE_PIN_BASE + 1 + i, v[i]);
   EEPROM.write(EE_SET_LED, led);
@@ -529,6 +544,7 @@ static void handleConfigRadio() {
     bool pinErr = false;
 #ifdef RADIO_PIN_CFG
     if (a == "pd") {                            // default pins
+      webRebootNeeded = true;
       EEPROM.write(EE_PIN_BASE, 0);
       EEPROM.write(EE_SET_LED, PIN_LED);
 #ifdef PIN_LED_INVERSE
@@ -569,7 +585,7 @@ static void handleConfigRadio() {
       webRestartAt = millis() + 1000;           // restart from loop, after the response is sent
       return;
     }
-    WS->sendHeader(F("Location"), WS->uri() + F("?m=") + curRadio + (pinErr ? F("&e=1") : F("")));   // PRG, avoid resubmit on reload
+    WS->sendHeader(F("Location"), WS->uri() + F("?m=") + curRadio + (pinErr ? F("&e=1") : F("&s=1")));   // PRG, avoid resubmit on reload
     WS->send(303);
     return;
   }
@@ -586,7 +602,13 @@ static void handleConfigRadio() {
     p += radioName(r); p += F(" (Port "); p += RADIO_PORT_BASE + r; p += ')';
     p += r == curRadio ? F("</b> ") : F("</a> ");
   }
-  p += F("</p><form method='post'><button name='a' value='set' style='position:absolute;left:-9999px' tabindex='-1'></button>"  // default for enter key
+  p += F("</p>");
+  if (WS->hasArg("e")) p += F("<p style='color:red'>Ung&uuml;ltige oder doppelte Pins, nicht gespeichert!</p>");
+  else if (WS->hasArg("s")) p += F("<p style='color:#2e7d32'>&#10003; Gespeichert.</p>");
+  if (webRebootNeeded)
+    p += F("<p style='padding:8px;border:1px solid #f57c00;border-radius:4px'>Einige &Auml;nderungen wirken erst nach einem Neustart "
+           "(Modul an/aus, Hostname oder Pins). <button form='cfg' name='a' value='rb'>Jetzt neu starten</button></p>");
+  p += F("<form method='post' id='cfg'><button name='a' value='set' style='position:absolute;left:-9999px' tabindex='-1'></button>"  // default for enter key
          "<input type='hidden' name='m' value='");
   p += curRadio;
   p += F("'>");
@@ -656,7 +678,6 @@ static void handleConfigRadio() {
 #endif
 
 #ifdef RADIO_PIN_CFG
-  if (WS->hasArg("e")) p += F("<p style='color:red'>Ung&uuml;ltige oder doppelte Pins, nicht gespeichert!</p>");
 #endif
   p += F("<fieldset><legend>Decoder</legend>");
   webCheck(p, "ms", F("MS"), musterDec.MSenabled);
@@ -706,7 +727,11 @@ static void handleConfigRadio() {
   p += settingStr(EE_SET_HOST, EE_SET_HOSTLEN);
   p += F("'> <small>nach Neustart</small></td></tr><tr><td>Webserver aus nach</td><td><input name='to' type='number' min='0' max='255' size='3' value='");
   p += EEPROM.read(EE_SET_WEBTO);
-  p += F("'> min <small>0 = immer an</small></td></tr>");
+  p += F("'> min <small>0 = immer an");
+#ifdef ESP32
+  p += F(", mit Passwort immer an");
+#endif
+  p += F("</small></td></tr>");
 #ifdef ESP32
   p += F("<tr><td>Benutzer</td><td><input name='au' maxlength='15' size='12' value='");
   p += settingStr(EE_SET_USER, EE_SET_USERLEN);
@@ -718,8 +743,8 @@ static void handleConfigRadio() {
 #endif
   p += F("</table></fieldset>");
 
-  p += F("<button name='a' value='set'>&Uuml;bernehmen</button> "
-         "<button name='a' value='rb'>Speichern &amp; Neustart</button>");
+  p += F("<button name='a' value='set'>Speichern</button> "
+         "<small>Wirkt sofort. Muss das Ger&auml;t neu starten, steht danach oben ein Hinweis.</small>");
 #ifdef RADIO_PIN_CFG
   webPins(p);
 #endif
@@ -737,7 +762,7 @@ static void handleConfigRadio() {
          "<button type='button' onclick=\"location.href='/info'\">Info</button> "
          "<button type='button' onclick=\"location.href='/custom'\">Status</button> "
          "<button type='button' onclick=\"location.href='/param'\">Theme</button>"
-         "<br><small>Der Webserver bleibt bis &bdquo;Speichern &amp; Neustart&ldquo; aktiv.</small>");
+         );
   p += FPSTR(HTTP_END);
   WS->send(200, FPSTR(HTTP_HEAD_CT), p);
 }
@@ -947,7 +972,8 @@ void webOtaBind() {
 }
 #endif
 
-// stop web server after the configured timeout (EE_SET_WEBTO minutes, 0 = never), if nobody opened the configuration page
+// stop web server after the configured timeout (EE_SET_WEBTO minutes, 0 = never), if nobody opened the configuration page.
+// With a password (ESP32) it stays on: it is protected, and a gateway that suddenly no longer answers looks broken.
 inline void webConfigLoop() {
   if (webRestartAt && (int32_t)(millis() - webRestartAt) >= 0) {
     WS->stop();
@@ -955,8 +981,7 @@ inline void webConfigLoop() {
     delay(100);
     ESP.restart();
   }
-  const uint8_t to = EEPROM.read(EE_SET_WEBTO);
-  if (webPortalOn && !webKeepOpen && to && !wifiManager.getConfigPortalActive() && millis() > to * 60000UL) {
+  if (webOffAtMin() && webPortalOn && !webKeepOpen && !wifiManager.getConfigPortalActive() && millis() > webOffAtMin() * 60000UL) {
     wifiManager.stopWebPortal();
     webPortalOn = false;
     DBG_PRINTLN(F("web server stopped"));
