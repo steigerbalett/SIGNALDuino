@@ -928,8 +928,9 @@ static void handleRestoreDone() {
 // In the WiFi setup portal (open access point, also after failed connects, e.g. router not reachable after a
 // power cut) only the WiFi setup stays open: firmware update, backup / restore and the configuration still need
 // the password, so nobody within radio range can flash or read the configuration.
-// Requests from a foreign web page (Origin header of another host) are refused: basic auth does not protect
-// against that (CSRF), the browser sends the stored login along.
+// Requests from a foreign web page (Origin header of another host, or Sec-Fetch-Site cross-site for a page that
+// changes something) are refused: basic auth does not protect against that (CSRF), the browser sends the stored
+// login along.
 // Signatures for Arduino core 2.x (String) and 3.x (const String &).
 
 static bool webPortalOpenUri(const String &uri) {
@@ -950,8 +951,28 @@ static bool webForeignOrigin() {
   return o.length() && !o.equalsIgnoreCase(String(F("http://")) + WS->hostHeader());
 }
 
+// WiFiManager pages that change something also by GET (save WiFi, restart, erase WiFi, leave the portal):
+// a link or picture on a foreign web page sends no Origin header, so the browser's Sec-Fetch-Site header
+// is checked. Without a password nothing else would stop such a request, with a password the browser
+// may send the stored login along.
+static bool webChangingUri(const String &uri) {
+  return uri == "/wifisave" || uri == "/erase" || uri == "/exit" || uri == "/paramsave" ||
+         uri == "/restart" || uri == "/close";
+}
+
+static bool webCrossSite(const String &uri) {
+  if (!WS->hasHeader("Sec-Fetch-Site")) return false;    // not a current browser (FHEM, curl): no CSRF
+  const String s = WS->header("Sec-Fetch-Site");
+  if (s != "cross-site" && s != "same-site") return false;   // same-origin, or none = typed address / bookmark
+  return WS->method() != HTTP_GET || webChangingUri(uri);
+}
+
+static bool webForeign(const String &uri) {
+  return webForeignOrigin() || webCrossSite(uri);
+}
+
 static bool webAuthOk(const String &uri) {
-  if (webForeignOrigin()) return false;
+  if (webForeign(uri)) return false;
   if (!webAuthNeeded(uri)) return true;
   return WS->authenticate(settingStr(EE_SET_USER, EE_SET_USERLEN).c_str(), settingStr(EE_SET_PASS, EE_SET_PASSLEN).c_str());
 }
@@ -966,7 +987,7 @@ class WebAuthHandler : public RequestHandler {
     return nullptr;
   }
   bool doHandle(WebServer &server, HTTPMethod m, const String &uri) {
-    if (webForeignOrigin()) {
+    if (webForeign(uri)) {
       server.send(403, "text/plain", "Forbidden");
       return true;
     }
@@ -984,7 +1005,7 @@ class WebAuthHandler : public RequestHandler {
     if (h) h->upload(server, uri, upload);
   }
   bool needed(const String &uri) {
-    return webAuthNeeded(uri) || webForeignOrigin();
+    return webAuthNeeded(uri) || webForeign(uri);
   }
 public:
   bool canHandle(HTTPMethod m, String uri) { (void)m; return needed(uri); }
@@ -998,8 +1019,8 @@ public:
 };
 
 void webOtaBind() {
-  static const char *headerKeys[] = { "Origin" };
-  WS->collectHeaders(headerKeys, 1);            // for webForeignOrigin
+  static const char *headerKeys[] = { "Origin", "Sec-Fetch-Site" };
+  WS->collectHeaders(headerKeys, 2);            // for webForeign
   WS->addHandler(new WebAuthHandler());         // must be the first handler
   WS->on("/u", HTTP_POST, handleOtaDone, handleOtaUpload);
   WS->on("/bk", HTTP_GET, handleBackup);
