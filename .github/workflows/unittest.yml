@@ -5,15 +5,19 @@ on:
   push:
     tags:
       - '**'
+permissions:
+  contents: read   # more only where a job needs it
+
 jobs:
   unittest:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: 
           submodules: true
+          persist-credentials: false
 
-      - uses: lukka/get-cmake@v4.5.1
+      - uses: lukka/get-cmake@a1a8216777d3cbbf5602c73b9ddd3e98257ecdc4 # v4.5.1
         with:
           cmakeVersion: "~3.25.0"  # <--= optional, use most recent 3.25.x version
 
@@ -21,7 +25,7 @@ jobs:
         working-directory: ./tests
         run:  mkdir -p build
 
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0 # zizmor: ignore[cache-poisoning] pull requests get their own cache scope
         with:
           path: |
             ./tests/build/_deps/
@@ -59,12 +63,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: 
           submodules: true
           fetch-depth: 0
+          persist-credentials: false
 
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0 # zizmor: ignore[cache-poisoning] pull requests get their own cache scope
         with:
           path: |
             ~/.cache/pip
@@ -72,18 +77,18 @@ jobs:
           key: ${{ matrix.envName }}-pio
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v4
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
            languages: cpp
     
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Install PlatformIO Core
         run: pip install --upgrade platformio
 
       - name: Inject slug/short variables
-        uses: rlespinasse/github-slug-action@v5
+        uses: rlespinasse/github-slug-action@0e3299190dac9a700da92a90de4556116ea965ed # v5.7.1
 
       - name: Run PlatformIO and compile sketch
         id: compile_sketch
@@ -103,15 +108,18 @@ jobs:
           echo "### Size report for commit: ${GITHUB_SHA}" >> $GITHUB_STEP_SUMMARY
           echo "| ENV | Flash | Ram |" >> $GITHUB_STEP_SUMMARY
           echo "|-------|-------|-----|" >> $GITHUB_STEP_SUMMARY
-          echo "| ${{ matrix.envName }} | ${{ steps.compile_sketch.outputs.SKETCHSIZE }} | ${{ steps.compile_sketch.outputs.GLOBALRAMUSAGE }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| ${{ matrix.envName }} | ${STEPS_COMPILE_SKETCH_OUTPUTS_SKETCHSIZE} | ${STEPS_COMPILE_SKETCH_OUTPUTS_GLOBALRAMUSAGE} |" >> $GITHUB_STEP_SUMMARY
+        env:
+          STEPS_COMPILE_SKETCH_OUTPUTS_SKETCHSIZE: ${{ steps.compile_sketch.outputs.SKETCHSIZE }}
+          STEPS_COMPILE_SKETCH_OUTPUTS_GLOBALRAMUSAGE: ${{ steps.compile_sketch.outputs.GLOBALRAMUSAGE }}
       
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v4
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           category: "/board:${{matrix.envName}}"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.compile_sketch.outputs.FILENAME }}
           path: |
