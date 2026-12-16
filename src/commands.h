@@ -453,7 +453,7 @@ namespace commands {
 					#if defined (ESP8266) || defined (ESP32) || defined (ARDUINO_MAPLEMINI_F103CB)
 					if (IB_1[3] == '4') { // 0x34 SRX Enable RX.
 						if (wmbus == 1) { // WMBus
-							mbus_init(wmbus_t + 1); // WMBus mode S or T
+							mbusStart(wmbus_t + 1); // WMBus mode S or T
 						}
 					}
 					#endif

@@ -165,8 +165,8 @@ INSTANTIATE_TEST_SUITE_P(serialCommand, Cc1101VersionTest, ::testing::Values(
 });
 
 TEST_F(Cc1101Test, versionReadsOldAddressWhenChipReturns00OrFF) {
-    // current behaviour: with VERSION 0x00/0xFF chipVersion() switches to revision 0
-    // and reads 0x31 with a single read header (0xB1). On the CC1101 this is the
+    // with VERSION 0x00/0xFF chipVersion() switches to revision 0 and reads 0x31 again.
+    // It is read as status register (0xF1): a single read header (0xB1) would be the
     // command strobe SFSTXON (data sheet, table 42), not the VERSION register.
     for (uint8_t v : { (uint8_t)0x00, (uint8_t)0xFF }) {
         chip().reset();
@@ -174,8 +174,8 @@ TEST_F(Cc1101Test, versionReadsOldAddressWhenChipReturns00OrFF) {
         chip().status[0x31 - 0x30] = v;
         runShort("V");
         EXPECT_EQ(0x00, cc1101::revision) << (int)v;
-        EXPECT_NE(chip().strobes.end(), std::find(chip().strobes.begin(), chip().strobes.end(), 0x31))
-            << "SFSTXON strobe, version " << (int)v;
+        EXPECT_EQ(chip().strobes.end(), std::find(chip().strobes.begin(), chip().strobes.end(), 0x31))
+            << "no SFSTXON strobe, version " << (int)v;
         cap.clear();
     }
 }
@@ -235,7 +235,9 @@ TEST_F(Cc1101Test, factoryResetWritesDefaultsToEepromAndChip) {
         EXPECT_EQ(pa[i], chip().patable[i]) << "chip patable " << (int)i;
     }
     ASSERT_FALSE(chip().strobes.empty());
-    EXPECT_EQ(0x30, chip().strobes.front()) << "starts with SRES";
+    EXPECT_EQ(0x36, chip().strobes.front()) << "starts with SIDLE";
+    EXPECT_EQ(chip().strobes.end(), std::find(chip().strobes.begin(), chip().strobes.end(), 0x30))
+        << "no SRES, the power-on reset (CCpor) is only done at start";
     EXPECT_EQ((int)fakecc::FakeChip::STATE_RX, (int)chip().state) << "receiver is on afterwards";
     EXPECT_EQ(3, cc1101::ccmode) << "ASK/OOK from MDMCFG2 default";
     EXPECT_TRUE(blinkLED);
@@ -852,4 +854,27 @@ TEST_F(Cc1101Test, DISABLED_frequencyRegistersLongListDoesNotResetChip) {
     runSend("SR;P0=-400;P1=800;D=01;F=" + std::string(72, '1') + ";\n");
     EXPECT_EQ(chip().strobes.end(), std::find(chip().strobes.begin(), chip().strobes.end(), 0x30)) << "no SRES";
     EXPECT_TRUE(chip().writes.empty());
+}
+
+// ---------------------------------------------------------------------------
+// state changes (taken from RFD-FHEM master_ESP32-4-CC110x)
+// ---------------------------------------------------------------------------
+TEST_F(Cc1101Test, transmitModeGoesIdleBeforeFlushingTx) {
+    chip().strobes.clear();
+    cc1101::setTransmitMode();
+    const auto idle = std::find(chip().strobes.begin(), chip().strobes.end(), 0x36);   // SIDLE
+    const auto sftx = std::find(chip().strobes.begin(), chip().strobes.end(), 0x3B);   // SFTX
+    ASSERT_NE(chip().strobes.end(), idle);
+    ASSERT_NE(chip().strobes.end(), sftx);
+    EXPECT_LT(idle - chip().strobes.begin(), sftx - chip().strobes.begin()) << "SFTX is only accepted in IDLE";
+    EXPECT_EQ((int)fakecc::FakeChip::STATE_TX, (int)chip().state);
+}
+
+TEST_F(Cc1101Test, idleModeWaitsForIdleAndFlushesFifos) {
+    cc1101::setReceiveMode();
+    chip().strobes.clear();
+    cc1101::setIdleMode();
+    EXPECT_EQ(0x01, cc1101::getMARCSTATE()) << "IDLE";
+    EXPECT_NE(chip().strobes.end(), std::find(chip().strobes.begin(), chip().strobes.end(), 0x3A)) << "SFRX";
+    EXPECT_NE(chip().strobes.end(), std::find(chip().strobes.begin(), chip().strobes.end(), 0x3B)) << "SFTX";
 }

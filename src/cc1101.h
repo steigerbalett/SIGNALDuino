@@ -204,6 +204,7 @@ namespace cc1101 {
 	uint8_t sendSPI(const uint8_t val);                             // send byte via SPI
 	uint8_t waitTo_Miso();
 
+	void CCpor(void);                                               // power-on reset CC1101 (at start)
 	void CCinit(void);                                              // initialize CC1101
 	void ccFactoryReset();
 	void commandStrobes(void);

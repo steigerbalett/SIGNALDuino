@@ -136,6 +136,7 @@ void setup() {
   initEEPROM();
 
   #ifdef CMP_CC1101
+    cc1101::CCpor();                     // power-on reset CC1101
     cc1101::CCinit();                    // CC1101 init
     hasCC1101 = cc1101::checkCC1101();   // Check for cc1101
     if (hasCC1101)

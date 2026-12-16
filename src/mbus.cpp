@@ -19,6 +19,38 @@ uint8_t mbus_mode = WMBUS_NONE;
 RXinfoDescr RXinfo;
 TXinfoDescr TXinfo;
 
+#ifdef RADIO_CTX
+static uint8_t mbusRadio = 0xFF;     // radio that uses WMBus, 0xFF = none (RXinfo / MBbytes exist only once)
+#endif
+
+bool mbusStart(uint8_t wmBusMode)
+{
+#ifdef RADIO_CTX
+  if (mbusRadio != 0xFF && mbusRadio != curRadio) {
+    return false;
+  }
+  mbusRadio = curRadio;
+#endif
+  mbus_init(wmBusMode);
+  return true;
+}
+
+bool mbusStop()
+{
+#ifdef RADIO_CTX
+  if (mbusRadio != curRadio) {
+    return false;
+  }
+  mbusRadio = 0xFF;
+#else
+  if (mbus_mode == WMBUS_NONE) {
+    return false;
+  }
+#endif
+  mbus_init(WMBUS_NONE);
+  return true;
+}
+
 void mbus_init(uint8_t wmBusMode)
 {
   mbus_mode = wmBusMode;
@@ -86,7 +118,10 @@ static uint8_t mbus_on(uint8_t force)
   // init RX here, each time we're idle
   RXinfo.state = 0;
   cc1101::cmdStrobe(CC1101_SIDLE);
-  cc1101::cmdStrobe(CC1101_SNOP);
+  uint8_t maxloop = 0xff;        // wait until the chip is in IDLE (MARCSTATE 0x01), SFRX is only accepted there
+  uint8_t marc;
+  while (maxloop-- && (marc = cc1101::getMARCSTATE()) != 0x01 && marc != 0x00)
+    delayMicroseconds(10);
   cc1101::cmdStrobe(CC1101_SFRX);
 
   // Initialize RX info variable

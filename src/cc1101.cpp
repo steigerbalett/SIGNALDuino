@@ -306,7 +306,8 @@ void cc1101::writeCCpatable(uint8_t var) {          // write 8 byte to patable (
 }
 
 uint8_t cc1101::chipVersionRev() {
-	return readReg((revision == 0x01 ? CC1101_VERSION_REV01 : CC1101_VERSION_REV00), CC1101_READ_SINGLE);
+	// 0x30-0x3D: burst bit set = status register, not set = command strobe (0x31 | 0x80 would be SFSTXON)
+	return readReg((revision == 0x01 ? CC1101_VERSION_REV01 : CC1101_VERSION_REV00), CC1101_STATUS);
 };
 
 uint8_t cc1101::chipVersion() {
@@ -324,7 +325,7 @@ bool cc1101::checkCC1101() {
 #ifdef CMP_CC1101
 	uint8_t version = chipVersion();                // Version
 	#ifdef DEBUG
-		uint8_t partnum = readReg((revision == 0x01 ? CC1101_PARTNUM_REV01 : CC1101_PARTNUM_REV00), CC1101_READ_SINGLE);  // Partnum
+		uint8_t partnum = readReg((revision == 0x01 ? CC1101_PARTNUM_REV01 : CC1101_PARTNUM_REV00), CC1101_STATUS);  // Partnum
 		DBG_PRINT(FPSTR(TXT_CCREVISION));	DBG_PRINT("0x"); DBG_PRINTLN(version, HEX);
 		DBG_PRINT(FPSTR(TXT_CCPARTNUM)); DBG_PRINT("0x"); DBG_PRINTLN(partnum, HEX);
 	#endif
@@ -409,7 +410,14 @@ uint8_t cc1101::getRSSI() {
 }
 
 uint8_t cc1101::getMARCSTATE() {                            // xFSK, Control state machine state
-	return readReg(CC1101_MARCSTATE_REV00, CC1101_STATUS);  // xFSK, Pruefen ob Umwandung von uint to int den richtigen Wert zurueck gibt
+	// TI errata SWRZ020: a status register can be read wrong while it changes, read until two reads are equal
+	uint8_t state = readReg(CC1101_MARCSTATE_REV00, CC1101_STATUS) & 0x1F;
+	for (uint8_t i = 0; i < 4; i++) {
+		const uint8_t again = readReg(CC1101_MARCSTATE_REV00, CC1101_STATUS) & 0x1F;
+		if (again == state) break;
+		state = again;
+	}
+	return state;
 }
 
 uint8_t cc1101::getRXBYTES() {                             // xFSK
@@ -444,7 +452,12 @@ uint8_t cc1101::flushrx() {                                // xFSK, Flush the RX
 
 void cc1101::setIdleMode() {
 	cmdStrobe(CC1101_SIDLE);                               // Idle mode
-	delay(1);
+	uint8_t maxloop = 0xff;                                // wait until the chip is in IDLE (MARCSTATE 0x01), max. ~2.5 ms
+	uint8_t state;
+	while (maxloop-- && (state = getMARCSTATE()) != 0x01 && state != 0x00) // 0x00: no answer (no chip)
+		delayMicroseconds(10);
+	cmdStrobe(CC1101_SFRX);                                // flush RX and TX FIFO (only possible in IDLE), clears overflow / underflow
+	cmdStrobe(CC1101_SFTX);
 }
 
 uint8_t cc1101::currentMode() {
@@ -467,12 +480,12 @@ void cc1101::setReceiveMode()
 void cc1101::setTransmitMode()
 {
 #ifdef CMP_CC1101
+	setIdleMode();                            // SFTX is only accepted in IDLE, TXFIFO_UNDERFLOW or RXFIFO_OVERFLOW
   if (cmdStrobeTo(CC1101_SFTX) == false) {  // flush TX with wait MISO timeout
     DBG_PRINT(FPSTR(TXT_CC1101)); DBG_PRINTLN(F(": Setting TX failed"));
     return;
   }
 
-	setIdleMode();
 	uint8_t maxloop = 0xff;
 	while (maxloop-- && (cmdStrobe(CC1101_STX) & CC1101_STATUS_STATE_BM) != CC1101_STATE_TX)  // TX enable
 		delay(1);
@@ -552,16 +565,14 @@ void cc1101::ccFactoryReset() {                            // reset CC1101 and s
   #endif
 }
 
-void cc1101::CCinit(void) {                                // initialize CC1101
+void cc1101::CCpor(void) {                                 // power-on reset CC1101, only at start
 #ifdef CMP_CC1101
-	DBG_PRINT(FPSTR(TXT_CCINIT)); 
-
-	cc1101_Deselect();                                     // some deselect and selects to init the cc1101
-	delayMicroseconds(30);
+	cc1101_Deselect();                                     // strobe CSn low / high
+	delayMicroseconds(40);                                 // hold CSn low and then high for at least 40 us
 
 	// Begin of power on reset
 	cc1101_Select();
-	delayMicroseconds(30);
+	delayMicroseconds(40);
 
 	cc1101_Deselect();
 	delayMicroseconds(45);
@@ -570,6 +581,14 @@ void cc1101::CCinit(void) {                                // initialize CC1101
 	cmdStrobe(CC1101_SRES);                                // send reset
 	DBG_PRINT(F("POR done,"));
 	delay(10);
+#endif
+}
+
+void cc1101::CCinit(void) {                                // initialize CC1101 (registers from EEPROM), no reset
+#ifdef CMP_CC1101
+	DBG_PRINT(FPSTR(TXT_CCINIT)); 
+
+	setIdleMode();                                         // write the configuration only in IDLE
 
 	cc1101_Select();
 	DBG_PRINT(FPSTR(TXT_EEPROM)); 	DBG_PRINT(FPSTR(TXT_BLANK));	DBG_PRINT(FPSTR(TXT_READ));

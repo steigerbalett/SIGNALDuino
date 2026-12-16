@@ -361,6 +361,11 @@ void setup() {
 
   WiFi.disconnect();
   WiFi.mode(WIFI_STA);
+#ifdef ESP32
+  WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);     // scan all channels, default WIFI_FAST_SCAN takes the first AP found
+  WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL); // several APs with the same SSID (mesh, repeater): the strongest one
+  WiFi.setAutoReconnect(true);                   // reconnect after the connection was lost
+#endif
 
   radioLoadPins();
   for (uint8_t r = 0; r < NUM_RADIO; r++) {
@@ -384,6 +389,7 @@ for (curRadio = 0; curRadio < NUM_RADIO; curRadio++) {
 
 #ifdef CMP_CC1101
   if (csSet) {
+    cc1101::CCpor();                               // power-on reset CC1101
     cc1101::CCinit();                              // CC1101 init
     hasCC1101 = cc1101::checkCC1101();             // Check for cc1101
   }
@@ -498,7 +504,7 @@ MSG_PRINTER.setTimeout(400);
 if (PIN_SEND != RADIO_NO_PIN) pinAsOutput(PIN_SEND);
 #ifdef CMP_CC1101
   if (wmbus == 1 && hasCC1101) { // WMBus
-    mbus_init((uint8_t)wmbus_t + 1); // WMBus mode S or T
+    if (!mbusStart((uint8_t)wmbus_t + 1)) wmbus = false;   // WMBus mode S or T, only on one radio
   }
 #endif
 }

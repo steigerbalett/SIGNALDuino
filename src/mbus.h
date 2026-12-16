@@ -31,6 +31,8 @@ extern void MSG_PRINTtoHEX(uint8_t a);
 #endif
 
 void mbus_init(uint8_t wmBusMode);
+bool mbusStart(uint8_t wmBusMode);   // mbus_init, but only on one radio (one global WMBus state), false = active on another radio
+bool mbusStop();                     // WMBus off, true = it was active on the current radio
 void mbus_task();
 void mbus_send(int8_t startdata);
 void mbus_readRXFIFO(uint8_t* data, uint8_t length, uint8_t *rssi, uint8_t *lqi);

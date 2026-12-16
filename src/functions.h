@@ -165,7 +165,7 @@ void disableReceive() {
 //================================= EEProm commands ======================================
 // apply the runtime side effects of the feature flags without storing them in EEPROM
 #if defined (CMP_CC1101) && (defined (ESP8266) || defined (ESP32) || defined (ARDUINO_MAPLEMINI_F103CB))
-  void applyFunctions(const int8_t afc, const int8_t wmb, const int8_t wmb_t) {
+  int8_t applyFunctions(const int8_t afc, int8_t wmb, const int8_t wmb_t) {   // returns wmb, 0 if WMBus is already active on another radio
 #else
   void applyFunctions(const int8_t afc) {
 #endif
@@ -177,15 +177,24 @@ void disableReceive() {
     }
     #if defined (ESP8266) || defined (ESP32)
       if (wmb == 1) { // WMBus
-        mbus_init(wmb_t + 1); // WMBus mode S or T
+        if (!mbusStart(wmb_t + 1)) { // WMBus mode S or T, only one radio at a time
+          wmb = 0;
+          wmbus = false;
+          MSG_PRINTLN(F("WMBus already active on another radio"));
+        }
+      } else if (mbusStop() && hasCC1101) { // WMBus switched off on this radio
+        cc1101::setReceiveMode();
       }
     #endif
+  #endif
+  #if defined (CMP_CC1101) && (defined (ESP8266) || defined (ESP32) || defined (ARDUINO_MAPLEMINI_F103CB))
+    return wmb;
   #endif
 }
 
 #if defined (CMP_CC1101) && (defined (ESP8266) || defined (ESP32) || defined (ARDUINO_MAPLEMINI_F103CB))
   void storeFunctions(const int8_t ms, int8_t mu, int8_t mc, int8_t red, int8_t afc, int8_t wmb, int8_t wmb_t) {
-    applyFunctions(afc, wmb, wmb_t);
+    wmb = applyFunctions(afc, wmb, wmb_t);
 #else
   void storeFunctions(const int8_t ms, int8_t mu, int8_t mc, int8_t red, int8_t afc) {
     applyFunctions(afc);
