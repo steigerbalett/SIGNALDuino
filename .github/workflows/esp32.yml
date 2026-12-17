@@ -5,7 +5,8 @@ name: esp32 build
 #  - <use>: OTA-update (web configuration /update), USB-first-flash (ESP32, address 0x0: bootloader + partitions + app),
 #           OTA-or-USB (ESP8266, the same file for both, USB at 0x0)
 # esp32s / esp32cc1101: Arduino core 4.x (pioarduino), esp32cc1101_core2: Arduino core 2.0.14 (fallback)
-# on push / manual start all files are also stored as draft release (one draft per branch, older drafts of the branch are replaced)
+# on push / manual start all files are also published as beta (prerelease, tag esp32-<branch>-<commit>), the newest 3 betas
+# of a branch are kept; the online update of the web configuration (/update) finds published releases only, not drafts
 # a version tag <upstream version>-SBMOD (e.g. 4.0.12-dev+20261027-SBMOD) builds the same files with this version and publishes them as release under the tag
 on:
   workflow_dispatch: null
@@ -148,7 +149,7 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Create draft release
+      - name: Create beta / release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -159,9 +160,11 @@ jobs:
           PREFIX="esp32-$SLUG-"
           TAG="$PREFIX$SHA"
           if [ "${GITHUB_REF_TYPE}" != tag ]; then
-          # replace older drafts of this branch, published releases are kept
-          gh release list --limit 100 --json tagName,isDraft --jq ".[] | select(.isDraft and .tagName[0:${#PREFIX}] == \"$PREFIX\" and (.tagName[${#PREFIX}:] | test(\"^[0-9a-f]{7}$\"))) | .tagName" |
-            while read -r OLD; do gh release delete "$OLD" --yes; done
+            # betas of this branch: keep the newest 2 (+ the new one), remove older ones and old drafts; version releases are kept
+            gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true   # same commit built again
+            gh release list --limit 100 --json tagName,isDraft,isPrerelease,createdAt \
+              --jq "[.[] | select((.isDraft or .isPrerelease) and .tagName[0:${#PREFIX}] == \"$PREFIX\" and (.tagName[${#PREFIX}:] | test(\"^[0-9a-f]{7}$\")))] | sort_by(.createdAt) | reverse | .[2:] | .[].tagName" |
+              while read -r OLD; do gh release delete "$OLD" --yes --cleanup-tag || true; done
           fi
           VER=$(ls dist/*.bin | head -n1 | xargs basename | sed 's/^SIGNALDuino_\(.*\)_ESP[0-9]*_.*$/\1/')
           {
@@ -187,7 +190,7 @@ jobs:
             row ESP8266_CC1101              "ESP8266 with CC1101" OTA-or-USB OTA-or-USB
             row ESP8266_no-CC1101           "ESP8266 with a simple 433 MHz receiver / transmitter (no CC1101)" OTA-or-USB OTA-or-USB
             echo ""
-            echo "- **OTA-update**: for a SIGNALDuino that already runs this firmware, upload in the web configuration under \`/update\`."
+            echo "- **OTA-update**: for a SIGNALDuino that already runs this firmware: web configuration \`/update\`, online update (finds this release itself) or upload of the file."
             echo "- **USB-first-flash** (ESP32): first installation or change from core 2, flash via USB at address 0x0 (e.g. https://espressif.github.io/esptool-js/)."
             echo "  New partition table: this erases the configuration, make a backup (\`/bk\`) first."
             echo "- **OTA-or-USB** (ESP8266): the same file for the update and for USB at 0x0."
@@ -197,6 +200,6 @@ jobs:
             gh release create "${GITHUB_REF_NAME}" dist/*.bin --verify-tag --latest \
               --title "SIGNALDuino ${GITHUB_REF_NAME}" --notes-file notes.md
           else
-            gh release create "$TAG" dist/*.bin --draft --target "${GITHUB_SHA}" \
-              --title "SIGNALDuino $VER (branch ${GITHUB_REF_NAME})" --notes-file notes.md
+            gh release create "$TAG" dist/*.bin --prerelease --latest=false --target "${GITHUB_SHA}" \
+              --title "SIGNALDuino $VER (beta, branch ${GITHUB_REF_NAME})" --notes-file notes.md
           fi

@@ -8,7 +8,7 @@
  *   modulation, PA (TX power), raw register writes
  * - decoder settings: MS, MU, MC, Mred, AFC, WMBus, WMBus_T
  * - EE_BANK_COUNT banks for complete CC1101 configurations (registers + patable + decoder flags)
- * - OTA firmware update (/update, /u)
+ * - OTA firmware update (/update, /u), online update from the GitHub releases (/ug, /ugs)
  * - system: module names, frequency offset, MC min bit length, LED, hostname, web server timeout,
  *   user / password (ESP32), backup / restore of the configuration (ESP32)
  * - the web server is stopped after the configured timeout (default WEB_TIMEOUT_MS), unless the configuration
@@ -832,8 +832,11 @@ static void webOtaStopRadios() {
   curRadio = remRadio;
 }
 
+static bool webOtaBusy();
+
 static void handleOtaUpload() {
   HTTPUpload &upload = WS->upload();
+  if (webOtaBusy()) return;                     // online update is running
   if (upload.status == UPLOAD_FILE_START) {
     webKeepOpen = true;
     webOtaStopRadios();
@@ -865,6 +868,163 @@ static void handleOtaDone() {
   WS->sendHeader(F("Connection"), F("close"));
   WS->send(200, FPSTR(HTTP_HEAD_CT), p);
   webRestartAt = millis() + 1500;                // also after an error: receiving was stopped
+}
+
+// ------------------------------- online update (GitHub releases) -------------------------------
+// /update: the browser asks the GitHub API for the releases of FW_REPO, shows the ones with a file for this
+// firmware variant (FW_VARIANT) and compares them with the commit of the running firmware (FW_COMMIT).
+// "Installieren" sends tag + file name to /ug, the device loads the file itself via HTTPS (Mozilla CA bundle)
+// directly into the free OTA partition and restarts. Only files under
+// https://github.com/FW_REPO/releases/download/ for this variant are accepted.
+// Arduino core 2.x (core2-fallback) has no CA bundle: the page offers the files for download and upload.
+#ifndef FW_REPO
+  #define FW_REPO              "steigerbalett/SIGNALDuino"
+#endif
+#ifndef FW_COMMIT
+  #define FW_COMMIT            ""
+#endif
+#ifndef FW_VARIANT
+  #define FW_VARIANT           ""
+#endif
+
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
+  #define WEB_OTA_ONLINE
+  #include <HTTPUpdate.h>
+  #include <NetworkClientSecure.h>
+
+enum : uint8_t { DL_IDLE, DL_RUN, DL_OK, DL_ERR };
+static volatile uint8_t dlState = DL_IDLE;
+static volatile int dlCur = 0;
+static volatile int dlTotal = 0;
+static char dlErr[96];
+static String dlUrl;
+
+static void dlTask(void *) {
+  NetworkClientSecure client;
+  client.useBuiltinCACertBundle();
+  client.setHandshakeTimeout(30);
+  HTTPUpdate up(30000);
+  up.rebootOnUpdate(false);                     // restart from loop, after the page got the result
+  up.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);   // github.com redirects to the asset host
+  up.onProgress([](int cur, int total) { dlCur = cur; dlTotal = total; });
+  const t_httpUpdate_return r = up.update(client, dlUrl);
+  if (r == HTTP_UPDATE_OK) {
+    dlState = DL_OK;
+  } else {
+    snprintf(dlErr, sizeof(dlErr), "%d %s", up.getLastError(), up.getLastErrorString().c_str());
+    dlState = DL_ERR;
+  }
+  vTaskDelete(nullptr);
+}
+
+static bool dlNameOk(const String &s) {         // release tag / file name: no '/', so the URL stays in the release folder
+  if (!s.length() || s.length() > 120 || s.indexOf(F("..")) >= 0) return false;
+  for (size_t i = 0; i < s.length(); i++) {
+    const char c = s[i];
+    if (!isalnum(c) && c != '.' && c != '_' && c != '-' && c != '+') return false;
+  }
+  return true;
+}
+
+static void handleOnlineUpdate() {              // POST /ug, tag + file
+  const String tag = WS->arg(F("tag"));
+  const String file = WS->arg(F("file"));
+  if (!dlNameOk(tag) || !dlNameOk(file) || !file.endsWith(F("_" FW_VARIANT "_OTA-update.bin")) || !strlen(FW_VARIANT)) {
+    WS->send(400, F("text/plain"), F("Datei passt nicht zu dieser Firmware"));
+    return;
+  }
+  if (dlState == DL_RUN || Update.isRunning()) {
+    WS->send(409, F("text/plain"), F("Update l\xC3\xA4uft bereits"));
+    return;
+  }
+  if (ESP.getMaxAllocHeap() < 40000) {
+    WS->send(503, F("text/plain"), F("Zu wenig freier Speicher f\xC3\xBCr HTTPS"));
+    return;
+  }
+  webKeepOpen = true;
+  webOtaStopRadios();                           // same as the upload: no receiving while flashing
+  dlUrl = F("https://github.com/" FW_REPO "/releases/download/");
+  dlUrl += tag; dlUrl += '/'; dlUrl += file;
+  dlCur = 0; dlTotal = 0; dlErr[0] = 0;
+  dlState = DL_RUN;
+  if (xTaskCreate(dlTask, "otaDl", 8192, nullptr, 1, nullptr) != pdPASS) {
+    strcpy(dlErr, "task");
+    dlState = DL_ERR;
+  }
+  WS->send(200, F("text/plain"), F("OK"));
+}
+
+static void handleOnlineStatus() {              // GET /ugs
+  String j = F("{\"s\":");
+  j += dlState; j += F(",\"c\":"); j += dlCur; j += F(",\"t\":"); j += dlTotal; j += F(",\"e\":\"");
+  for (const char *c = dlErr; *c; c++) if (*c != '"' && *c != '\\') j += *c;
+  j += F("\"}");
+  WS->sendHeader(F("Cache-Control"), F("no-store"));
+  WS->send(200, F("application/json"), j);
+}
+#endif
+
+static void handleUpdatePage() {                // GET /update, replaces the page of WiFiManager
+  webKeepOpen = true;
+  String p;
+  webHead(p);
+  p += F("<h3>Firmware-Update</h3><small translate='no'>" PROGVERS);
+  if (strlen(FW_VARIANT)) p += F(" | " FW_VARIANT);
+  if (strlen(FW_COMMIT)) { p += F(" | "); p += String(F(FW_COMMIT)).substring(0, 7); }
+  p += F("</small>"
+         "<fieldset><legend>Online-Update</legend>"
+         "<div id='st'>Suche Releases ...</div>"
+         "<label><input type='checkbox' id='be' onchange='ld()'> Betas anzeigen</label>"
+         "<table id='tb'></table>"
+         "<small>Die Liste kommt direkt von GitHub (Browser braucht Internet). "
+         "<a href='https://github.com/" FW_REPO "/releases' target='_blank' rel='noopener'>Release-Seite</a></small>"
+         "</fieldset>"
+         "<form method='post' action='/u' enctype='multipart/form-data' onsubmit=\"document.getElementById('ub').disabled=true;document.getElementById('ub').textContent='L&auml;dt hoch ...'\">"
+         "<fieldset><legend>Datei hochladen</legend><input type='file' name='update' accept='.bin'> <button id='ub'>Update</button>"
+         "<br><small>Datei <i>*_OTA-update.bin</i> passend zur Hardware.</small></fieldset></form>"
+         "<button type='button' onclick=\"location.href='/sd'\">Zur&uuml;ck</button>"
+         "<script>var R='" FW_REPO "',C='" FW_COMMIT "',V='" FW_VARIANT "',O=");
+#ifdef WEB_OTA_ONLINE
+  p += '1';
+#else
+  p += '0';
+#endif
+  p += F(";var A='https://api.github.com/repos/'+R,L=[];function $(i){return document.getElementById(i)}"
+         "function cmp(t){if(!C)return Promise.resolve('');return fetch(A+'/compare/'+C+'...'+encodeURIComponent(t)).then(function(r){return r.ok?r.json():{}}).then(function(j){return j.status||''}).catch(function(){return ''})}"
+         "var ST={ahead:'neuer',identical:'installiert',behind:'&auml;lter',diverged:'anderer Zweig'};"
+         "function ld(){$('st').textContent='Suche Releases ...';$('tb').innerHTML='';"
+         "fetch(A+'/releases?per_page=30',{headers:{Accept:'application/vnd.github+json'}}).then(function(r){if(!r.ok)throw 'HTTP '+r.status;return r.json()}).then(function(l){"
+         "var b=$('be').checked;L=l.filter(function(r){return !r.draft&&(b||!r.prerelease)}).map(function(r){return{r:r,a:(r.assets||[]).filter(function(a){return V&&a.name.endsWith('_'+V+'_OTA-update.bin')})[0]}}).filter(function(x){return x.a}).slice(0,6);"
+         "if(!L.length){$('st').textContent='Kein passendes Release gefunden'+(V?'':' (Variante unbekannt)')+'.';return}"
+         "return Promise.all(L.map(function(x){return cmp(x.r.tag_name).then(function(s){x.s=s})})).then(function(){"
+         "var n=L.filter(function(x){return x.s=='ahead'})[0],i=L.filter(function(x){return x.s=='identical'})[0];"
+         "$('st').innerHTML=n?'<b>Update verf&uuml;gbar: '+n.r.tag_name+'</b>':(i?'Die Firmware ist aktuell.':'Kein neueres Release gefunden.');"
+         "var h='<tr><th>Release</th><th>Datum</th><th>Stand</th><th></th></tr>';L.forEach(function(x,k){"
+         "h+='<tr><td><a href=\"'+x.r.html_url+'\" target=_blank rel=noopener>'+x.r.tag_name+'</a>'+(x.r.prerelease?' <small>Beta</small>':'')+'</td><td>'+(x.r.published_at||'').slice(0,10)+'</td><td>'+(ST[x.s]||'?')+'</td><td>'"
+         "+(O?'<button type=button onclick=\"inst('+k+')\">Installieren</button>':'<a href=\"'+x.a.browser_download_url+'\">Download</a>')+'</td></tr>'});$('tb').innerHTML=h})"
+         "}).catch(function(e){$('st').textContent='GitHub nicht erreichbar ('+e+').'})}"
+         "function inst(k){var x=L[k];if(!confirm('Firmware '+x.r.tag_name+' installieren? Der Empfang wird gestoppt, danach startet das Ger\\u00e4t neu.'))return;"
+         "document.querySelectorAll('button').forEach(function(b){b.disabled=true});$('st').textContent='Starte Download ...';"
+         "fetch('/ug',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'tag='+encodeURIComponent(x.r.tag_name)+'&file='+encodeURIComponent(x.a.name)})"
+         ".then(function(r){if(!r.ok)return r.text().then(function(t){throw t});poll()}).catch(function(e){$('st').textContent='Fehler: '+e})}"
+         "function poll(){fetch('/ugs',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){"
+         "if(j.s==1){$('st').textContent='Lade Firmware ... '+(j.t>0?Math.round(j.c*100/j.t)+' %':Math.round(j.c/1024)+' KB');setTimeout(poll,1000)}"
+         "else if(j.s==2){$('st').textContent='Update erfolgreich, Neustart ...';back()}"
+         "else{$('st').textContent='Update fehlgeschlagen ('+j.e+'), Neustart mit der bisherigen Firmware ...';back()}"
+         "}).catch(function(){setTimeout(poll,2000)})}"
+         "function back(){var g=0,n=0,t=setInterval(function(){n++;var c=new AbortController();setTimeout(function(){c.abort()},2500);"
+         "fetch('/',{cache:'no-store',signal:c.signal}).then(function(){if(g||n>8){clearInterval(t);location.href='/update'}}).catch(function(){g=1})},2000)}"
+         "ld()</script>");
+  p += FPSTR(HTTP_END);
+  WS->send(200, FPSTR(HTTP_HEAD_CT), p);
+}
+
+static bool webOtaBusy() {
+#ifdef WEB_OTA_ONLINE
+  return dlState == DL_RUN;
+#else
+  return false;
+#endif
 }
 
 // ------------------------------- backup / restore -------------------------------
@@ -934,7 +1094,7 @@ static void handleRestoreDone() {
 // Signatures for Arduino core 2.x (String) and 3.x (const String &).
 
 static bool webPortalOpenUri(const String &uri) {
-  return !(uri == "/u" || uri == "/update" || uri == "/bk" || uri == "/rs" || uri == "/sd" || uri == "/erase");
+  return !(uri == "/u" || uri == "/update" || uri == "/ug" || uri == "/ugs" || uri == "/bk" || uri == "/rs" || uri == "/sd" || uri == "/erase");
 }
 
 static bool webPasswordSet() {
@@ -1023,6 +1183,11 @@ void webOtaBind() {
   WS->collectHeaders(headerKeys, 2);            // for webForeign
   WS->addHandler(new WebAuthHandler());         // must be the first handler
   WS->on("/u", HTTP_POST, handleOtaDone, handleOtaUpload);
+  WS->on("/update", HTTP_GET, handleUpdatePage);
+#ifdef WEB_OTA_ONLINE
+  WS->on("/ug", HTTP_POST, handleOnlineUpdate);
+  WS->on("/ugs", HTTP_GET, handleOnlineStatus);
+#endif
   WS->on("/bk", HTTP_GET, handleBackup);
   WS->on("/rs", HTTP_POST, handleRestoreDone, handleRestoreUpload);
 }
@@ -1031,6 +1196,13 @@ void webOtaBind() {
 // stop web server after the configured timeout (EE_SET_WEBTO minutes, 0 = never), if nobody opened the configuration page.
 // With a password (ESP32) it stays on: it is protected, and a gateway that suddenly no longer answers looks broken.
 inline void webConfigLoop() {
+#ifdef WEB_OTA_ONLINE
+  static bool dlDone = false;
+  if (!dlDone && (dlState == DL_OK || dlState == DL_ERR)) {   // online update finished: restart (receiving was stopped)
+    dlDone = true;
+    webRestartAt = millis() + 4000;             // the page fetches the result first
+  }
+#endif
   if (webRestartAt && (int32_t)(millis() - webRestartAt) >= 0) {
     WS->stop();
     WiFi.disconnect(true);

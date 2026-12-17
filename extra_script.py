@@ -71,8 +71,28 @@ else:
 # write project hex, bin, elf to nano_bootl_old_CC1101_v350_dev_20200811.hex
 env.Replace(PROGNAME="%s" % build_name + "_" + "%s" % build_version)
 
+# online update (web configuration /update): repository of the releases, commit and variant of this firmware.
+# The variant is the <hardware> part of the release file names (.github/workflows/esp32.yml, keep both lists equal).
+variants = {
+    "esp32cc1101": "ESP32_CC1101",
+    "esp32s": "ESP32_no-CC1101",
+    "esp32cc1101_core2": "ESP32_CC1101_core2-fallback",
+    "esp8266cc1101": "ESP8266_CC1101",
+    "esp8266s": "ESP8266_no-CC1101",
+}
+try:
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], stderr=subprocess.DEVNULL).strip().decode("utf-8")
+except Exception:
+    commit = ""
+repo = os.environ.get("GITHUB_REPOSITORY") or "steigerbalett/SIGNALDuino"
+if not re.match(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$", repo):
+    repo = "steigerbalett/SIGNALDuino"
+
 env.Append(CPPDEFINES=[
     ("PROGVERS",env.StringifyMacro(build_version)),
+    ("FW_COMMIT", env.StringifyMacro(commit if re.match(r"^[0-9a-f]{40}$", commit) else "")),
+    ("FW_VARIANT", env.StringifyMacro(variants.get(env["PIOENV"], ""))),
+    ("FW_REPO", env.StringifyMacro(repo)),
 ])
 
 
