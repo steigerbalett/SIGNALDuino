@@ -180,6 +180,60 @@ String resetReason() {                   // reason of the last restart
 WiFiServer *Servers[NUM_RADIO];    //  telnet, port 23 + radio
 WiFiClient serverClients[NUM_RADIO];
 
+/*
+ * mDNS: every used radio is announced as service _signalduino._tcp on its telnet port, so that
+ * Home Assistant (Signalduino Hub for HA) finds it. TXT: radio (1..4), name, cc1101 (1/0), fw, board.
+ */
+#if defined(ESP32)
+  #include <ESPmDNS.h>
+  #include <mdns.h>
+#elif defined(ESP8266)
+  #include <ESP8266mDNS.h>
+#endif
+String mdnsHostName;                // = WiFi hostname, set in setup()
+
+static void mdnsStart() {
+  String host = mdnsHostName;
+  host.toLowerCase();
+  if (!host.length()) return;
+  MDNS.end();
+  if (!MDNS.begin(host.c_str())) {
+    Serial.println(F("mDNS: start failed"));
+    return;
+  }
+  for (uint8_t r = 0; r < NUM_RADIO; r++) {
+    if (!radioUsed[r]) continue;
+    String instance = mdnsHostName + ' ' + radioName(r);   // "SIGNAL-ESP32-B06CD4 Modul 1"
+    String radio = String(r + 1);
+    String name = radioName(r);
+    String cc = hasCC1101s[r] ? F("1") : F("0");
+    uint16_t port = RADIO_PORT_BASE + r;
+#if defined(ESP32)
+    mdns_txt_item_t txt[] = {
+      {"radio", radio.c_str()},
+      {"name", name.c_str()},
+      {"cc1101", cc.c_str()},
+      {"fw", PROGVERS},
+      {"board", "ESP32"},
+    };
+    if (mdns_service_add(instance.c_str(), "_signalduino", "_tcp", port, txt, sizeof(txt) / sizeof(txt[0])) != ESP_OK) {
+      Serial.print(F("mDNS: service failed for port "));
+      Serial.println(port);
+    }
+#elif defined(ESP8266)
+    MDNSResponder::hMDNSService h = MDNS.addService(instance.c_str(), "signalduino", "tcp", port);
+    if (h) {
+      MDNS.addServiceTxt(h, "radio", radio.c_str());
+      MDNS.addServiceTxt(h, "name", name.c_str());
+      MDNS.addServiceTxt(h, "cc1101", cc.c_str());
+      MDNS.addServiceTxt(h, "fw", PROGVERS);
+      MDNS.addServiceTxt(h, "board", "ESP8266");
+    }
+#endif
+  }
+  MDNS.addService("http", "tcp", 80);   // web configuration
+}
+
 SignalDetectorClass musterDecs[NUM_RADIO];
 
 #define pulseMin  90
@@ -317,6 +371,7 @@ void setup() {
       Servers[r]->begin();  // start telnet server
       Servers[r]->setNoDelay(true); // With nodelay set to true, this function will to disable Nagle algorithm (https://en.wikipedia.org/wiki/Nagle%27s_algorithm).
     }
+    mdnsStart();
   });
 
   disconnectedEventHandler = WiFi.onStationModeDisconnected([](const WiFiEventStationModeDisconnected & event)
@@ -335,6 +390,10 @@ void setup() {
       Servers[r]->setNoDelay(true);
     }
   }, WiFiEvent_t::ARDUINO_EVENT_WIFI_STA_CONNECTED);
+
+  WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info) {
+    mdnsStart();                // mDNS needs the IP address
+  }, WiFiEvent_t::ARDUINO_EVENT_WIFI_STA_GOT_IP);
 
   WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info) {
     for (uint8_t r = 0; r < NUM_RADIO; r++) {
@@ -433,6 +492,7 @@ curRadio = 0;
     }
     hostName.toUpperCase(); // SIGNAL-ESP32-B06CD4, SIGNAL-ESP-DB7D13
   }
+  mdnsHostName = hostName;
   wifiManager.setHostname(hostName); // set a custom hostname, sets sta and ap dhcp client id for esp32, and sta for esp8266
   wifiManager.setTitle(hostName); // set the webapp title, default WiFiManager
   wifiManager.setRemoveDuplicateAPs(false); // You can also remove or show duplicate networks (default is remove). Use this function to show (or hide) all networks.
@@ -528,6 +588,9 @@ RADIO_LED(false);
 
 void loop() {
   wifiManager.process();
+#if defined(ESP8266)
+  MDNS.update();
+#endif
   webConfigLoop();
   LOOP_WDT_RESET();
 
