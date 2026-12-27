@@ -14,15 +14,23 @@ runs:
   using: "composite"
   steps: 
     - name: Prepare plattform installation
-      run: arduino-cli core update-index ${{ inputs.boardurl }}
+      # without quotes: the input holds an option and its value
+      run: arduino-cli core update-index $BOARDURL
       shell: bash
+      env:
+        BOARDURL: ${{ inputs.boardurl }}
     - name: Install plattform 
-      run: arduino-cli core install ${{ inputs.plattform }} ${{ inputs.boardurl }}
+      run: arduino-cli core install $PLATTFORM $BOARDURL
       shell: bash
+      env:
+        PLATTFORM: ${{ inputs.plattform }}
+        BOARDURL: ${{ inputs.boardurl }}
     - name: install pyserial
       run: |
-        if [[ "${{ inputs.plattform }}" == "esp32:esp32"* ]]
+        if [[ "$PLATTFORM" == "esp32:esp32"* ]]
         then
           pip install pyserial
         fi;
       shell: bash
+      env:
+        PLATTFORM: ${{ inputs.plattform }}
