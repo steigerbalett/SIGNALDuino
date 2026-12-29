@@ -204,8 +204,8 @@ void cc1101::readCCreg(const uint8_t reg) {         // read CC1101 register
        */
 			MSG_PRINT('C'); MSG_PRINTtoHEX(reg); MSG_PRINT('n'); MSG_PRINTtoHEX(n); MSG_PRINT('='); // C06n04=
 
-			for (uint8_t i = reg; i < reg + n; i++) {
-				var = readReg(i, CC1101_CONFIG);
+			for (uint8_t i = 0; i < n; i++) {
+				var = readReg(reg + i, CC1101_CONFIG);
         MSG_PRINTtoHEX(var);
 			}
 			MSG_PRINTLN("");
